@@ -39,6 +39,9 @@ class BrowserLogicTest {
         assertEquals(MediaKind.SEGMENT, c("https://cdn.x.com/v/init-stream0.mp4", null))
         assertEquals(MediaKind.SEGMENT, c("https://cdn.x.com/v/segment_3.mp4", null))
         assertEquals(MediaKind.SEGMENT, c("https://cdn.x.com/v/video.mp4/range/0-1000", null))
+        // Instagram stories (DASH over byte ranges of the file).
+        assertEquals(MediaKind.SEGMENT, c("https://instagram.fssa32-1.fna.fbcdn.net/o1/v/t2/f2/m78/AQN3.mp4?_nc_cat=102&efg=x&bytestart=0&byteend=823", null))
+        assertEquals(MediaKind.PROGRESSIVE, c("https://instagram.fssa32-1.fna.fbcdn.net/o1/v/t2/f2/m78/AQN3.mp4?_nc_cat=102&efg=x", null))
         assertEquals(MediaKind.NONE, c("https://x.com/app.js", null))
         assertEquals(MediaKind.NONE, c("blob:https://x.com/abc", null))
         assertEquals(MediaKind.NONE, c("data:video/mp4;base64,AA", null))

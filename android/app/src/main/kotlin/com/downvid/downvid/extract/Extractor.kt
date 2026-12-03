@@ -78,6 +78,9 @@ data class ExtractState(
     val needsInstagramLogin: Boolean = false,
     val needsThreadsLogin: Boolean = false,
     val checkedItems: Set<Int> = emptySet(),
+    /** The items are stories (the user picks); [linkedItem]: the linked one (1-based). */
+    val storyItems: Boolean = false,
+    val linkedItem: Int = 0,
     // Download (followed through JobController).
     val phase: DownloadPhase = DownloadPhase.IDLE,
     val percent: Double? = null,
@@ -187,6 +190,9 @@ class Extractor(
     private var needsInstagramLogin = false
     private var needsThreadsLogin = false
     private val checkedItems = LinkedHashSet<Int>()
+    private var itemsTicked = false
+    private var storyItems = false
+    private var linkedItem = 0
 
     private val ytdlpId = "x${System.nanoTime()}"
     private var userAgent = ""
@@ -215,6 +221,7 @@ class Extractor(
             sniffedCount = sniffedCount, pendingProbes = pendingProbes, scanError = scanError,
             needsInstagramLogin = needsInstagramLogin, needsThreadsLogin = needsThreadsLogin,
             checkedItems = checkedItems.toSet(), focusKeys = focusKeys(),
+            storyItems = storyItems, linkedItem = linkedItem,
         )
     }
 
@@ -287,10 +294,16 @@ class Extractor(
         addResult(detected)
         pickDefault()
         notifyChanged()
-        // yt-dlp knows many more sites than the platform list (and their
+        // Instagram posts and stories (the tab's session signs the story
+        // query) and Threads posts as for a shared link; otherwise yt-dlp,
+        // which knows many more sites than the platform list (and their
         // full-quality formats); for other pages it fails quietly.
         startJob = scope.launch {
-            runYtdlp()
+            when {
+                platform == SourcePlatform.INSTAGRAM.label -> if (!runInstagram()) runYtdlp()
+                platform == SourcePlatform.THREADS.label -> if (!runThreads()) runYtdlp()
+                else -> runYtdlp()
+            }
             pickDefault()
             notifyChanged()
         }
@@ -472,9 +485,16 @@ class Extractor(
             skipped += s
         }
         sortOptions()
-        // Carousel: every item starts ticked.
-        if (checkedItems.isEmpty() && options.any { it.itemCount > 1 }) {
-            options.filter { it.item > 0 }.mapTo(checkedItems) { it.item }
+        // Carousel: every item starts ticked; stories: only the linked one.
+        if (!itemsTicked && options.any { it.itemCount > 1 }) {
+            itemsTicked = true
+            if (r.pickItems) {
+                storyItems = true
+                linkedItem = r.focusItem
+                if (r.focusItem > 0) checkedItems += r.focusItem
+            } else {
+                options.filter { it.item > 0 }.mapTo(checkedItems) { it.item }
+            }
         }
         // Re-pick when the current choice became hidden (a real video showed up).
         if (mode == MediaMode.VIDEO && !busy && (!userPicked || selected !in visibleOptions())) {
@@ -566,10 +586,23 @@ class Extractor(
             } else if (!loggedIn) {
                 throw GoError("Stories are only visible when signed in to Instagram.", code = "unavailable")
             }
+            if (story) {
+                // Every current story, from the story page (the user picks).
+                matchStatus = "Opening the stories with your account…"
+                notifyChanged()
+                data = try {
+                    instaQuery(q, "storypage")
+                } catch (e: GoError) {
+                    if (e.code == "login") throw e
+                    Log.i(TAG, "extract: instagram: story page: ${e.message} (${e.code})")
+                    null
+                }
+            }
             if (data == null) {
                 matchStatus = "Querying Instagram with your account…"
                 notifyChanged()
-                data = instaQuery(q, if (story) "story" else "media")
+                // One story is a media item; a user's stories or a highlight, a list.
+                data = instaQuery(q, if (story && q.optString("mediaId").isEmpty()) "story" else "media")
             }
             Log.i(TAG, "extract: instagram ${SystemClock.elapsedRealtime() - t0}ms options=${data.options.size}")
             takePost(data)
@@ -596,6 +629,9 @@ class Extractor(
         title = data.title.nonBlank() ?: title
         thumbnail = data.thumbnail.nonBlank() ?: thumbnail
         data.music?.takeIf { it.duration > 0 }?.let { musicBasic = it }
+        // The post/story itself comes before what a browser page detected
+        // (stream fragments of the site's player).
+        if (options.isNotEmpty()) data.options.firstOrNull()?.group?.takeIf { it.isNotEmpty() }?.let { focus = it }
         merge(data)
         audioOptions += data.audioOptions
     }

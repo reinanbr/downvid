@@ -5,12 +5,16 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.util.Log
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -29,6 +33,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
@@ -65,6 +71,15 @@ data class PlayRequest(
     val position: Double = 0.0,
 )
 
+/** A long-pressed link ([url]) or image ([image]) in [tab]'s page. */
+data class LinkTarget(val tab: BrowserTab, val url: String?, val image: String?)
+
+/** A tab group: a name (may be empty) and a color, an index of [GROUP_COLORS]. */
+class TabGroup(val id: Long, val incognito: Boolean, title: String = "", color: Int = 0) {
+    var title by mutableStateOf(title)
+    var color by mutableIntStateOf(color)
+}
+
 /** One browser tab. Its WebView exists only while the tab is among the most recently used. */
 class BrowserTab(
     val id: Long,
@@ -72,9 +87,25 @@ class BrowserTab(
     initialUrl: String,
     /** WebView profile (private tabs); null = the default one. */
     internal val profile: String? = null,
+    /** Stable across restarts: names the thumbnail file. */
+    internal val key: String = newKey(),
 ) {
     var url by mutableStateOf(initialUrl)
     var title by mutableStateOf("")
+    /** [TabGroup.id], or null. */
+    var groupId by mutableStateOf<Long?>(null)
+    /** The page as last seen, for the tab switcher. */
+    var thumbnail by mutableStateOf<ImageBitmap?>(null)
+    var favicon by mutableStateOf<ImageBitmap?>(null)
+    /** Home pressed: the start page is shown over the page (Back shows the page again). */
+    var home by mutableStateOf(false)
+    /** Find in page: current match (from 1) and matches. */
+    var findMatch by mutableIntStateOf(0)
+    var findCount by mutableIntStateOf(0)
+    /** The tab whose page opened this one (a link to a new window): Back returns to it. */
+    internal var openerId: Long? = null
+    /** Opened by a page and not loaded yet: an ad is closed before it shows. */
+    @Volatile internal var popup = false
     var progress by mutableIntStateOf(100)
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
@@ -117,7 +148,28 @@ class BrowserTab(
             return url.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
                 .substringBeforeLast('.').ifEmpty { null }
         }
+
+    /** What the tab switcher shows. */
+    val label: String
+        get() = title.ifBlank { if (isBlank || url == "about:blank") "New tab" else LinkParser.hostOf(url) ?: url }
+
+    internal companion object {
+        fun newKey() = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+    }
 }
+
+/** Tab group colors (Chrome's set), readable on light and dark surfaces. */
+val GROUP_COLORS = listOf(
+    0xFF8E918F, // grey
+    0xFF4C8DF6, // blue
+    0xFFE5534B, // red
+    0xFFD9A400, // yellow
+    0xFF2DA44E, // green
+    0xFFDB61A2, // pink
+    0xFF9A6AF0, // purple
+    0xFF1FA9B8, // cyan
+    0xFFEC7A2C, // orange
+)
 
 /**
  * The browser: tabs, their WebViews and clients. Owned by MainActivity (the
@@ -130,6 +182,18 @@ class BrowserModel(private val activity: Activity) {
     val tabs = mutableStateListOf<BrowserTab>()
     var current by mutableStateOf<BrowserTab?>(null)
         private set
+    val groups = mutableStateListOf<TabGroup>()
+    private var nextGroupId = 1L
+
+    /** The tab switcher covers the page. */
+    var switcherOpen by mutableStateOf(false)
+        private set
+
+    /** A long-pressed link or image: BrowserScreen shows its menu. */
+    var linkMenu by mutableStateOf<LinkTarget?>(null)
+
+    /** A tab just opened in the background ("Switch" offer). */
+    var opened by mutableStateOf<BrowserTab?>(null)
 
     /** A page element in fullscreen (video), shown over everything. */
     var fullscreen by mutableStateOf<View?>(null)
@@ -157,9 +221,18 @@ class BrowserModel(private val activity: Activity) {
         // before this process has loaded it, i.e. now.
         if (multiProfile) dropIncognitoProfiles()
         val saved = BrowserStore.tabs()
-        for (u in saved.urls) tabs += newTab(u, incognito = false)
+        for (g in saved.groups) groups += TabGroup(g.id, incognito = false, g.title, g.color.coerceIn(GROUP_COLORS.indices))
+        nextGroupId = (groups.maxOfOrNull { it.id } ?: 0) + 1
+        for (s in saved.all) {
+            tabs += newTab(s.url, incognito = false, key = s.key.ifEmpty { BrowserTab.newKey() }).apply {
+                title = s.title
+                groupId = s.group?.takeIf { id -> groups.any { it.id == id } }
+            }
+        }
+        groups.removeAll { g -> tabs.none { it.groupId == g.id } }
         current = tabs.getOrNull(saved.current.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)))
-        Log.i(TAG, "browser: ${tabs.size} tabs restored; docStart=$docStart listener=$msgListener profiles=$multiProfile")
+        loadThumbnails()
+        Log.i(TAG, "browser: ${tabs.size} tabs in ${groups.size} groups restored; docStart=$docStart listener=$msgListener profiles=$multiProfile")
         scope.launch {
             Settings.state.map { it.autoPlayer }.distinctUntilChanged().drop(1).collect(::applyAutoPlayer)
         }
@@ -174,13 +247,13 @@ class BrowserModel(private val activity: Activity) {
     /** Profile of the current private session; each session gets a fresh one. */
     private var incognitoProfile: String? = null
 
-    private fun newTab(url: String, incognito: Boolean): BrowserTab {
+    private fun newTab(url: String, incognito: Boolean, key: String = BrowserTab.newKey()): BrowserTab {
         val profile = if (incognito && multiProfile) {
             incognitoProfile ?: "$INCOGNITO-${System.currentTimeMillis()}".also { incognitoProfile = it }
         } else {
             null
         }
-        val tab = BrowserTab(nextId++, incognito, url, profile)
+        val tab = BrowserTab(nextId++, incognito, url, profile, key)
         tab.detector = MediaDetector(
             scope,
             headers = { headersFor(tab, null) },
@@ -226,10 +299,18 @@ class BrowserModel(private val activity: Activity) {
         // The private session's HTTP cache, through its last WebView.
         if (lastPrivate) tab.webView?.clearCache(true)
         destroyWebView(tab)
+        if (!tab.incognito) BrowserStore.deleteThumb(tab.key)
+        if (opened === tab) opened = null
         if (current === tab) {
             current = null
-            tabs.getOrNull(i.coerceAtMost(tabs.size - 1))?.let(::select)
+            // The page that opened it, else a neighbour in its group, else in the list.
+            val g = tab.groupId
+            val next = tabs.firstOrNull { it.id == tab.openerId }
+                ?: g?.let { tabs.getOrNull(i)?.takeIf { it.groupId == g } ?: tabs.getOrNull(i - 1)?.takeIf { it.groupId == g } }
+                ?: tabs.getOrNull(i.coerceAtMost(tabs.size - 1))
+            next?.let(::select)
         }
+        dropIfEmpty(tab.groupId)
         if (lastPrivate) endIncognito()
         persist()
     }
@@ -238,7 +319,224 @@ class BrowserModel(private val activity: Activity) {
         for (t in tabs.filter { it.incognito == incognito }) close(t)
     }
 
+    /** Back in a tab without history: it was opened by a page, which is shown again. */
+    fun backToOpener(tab: BrowserTab): Boolean {
+        if (tabs.none { it.id == tab.openerId }) return false
+        close(tab)
+        return true
+    }
+
+    /**
+     * A new tab for [url] after [from] (and the tabs it already opened), in
+     * [from]'s group with [inGroup] (a new group of both when it has none).
+     * Opened in the background (WebView created when selected) unless [show].
+     */
+    fun openFrom(
+        from: BrowserTab,
+        url: String,
+        show: Boolean,
+        incognito: Boolean = from.incognito,
+        inGroup: Boolean = false,
+    ): BrowserTab {
+        val tab = newTab(normalize(url), incognito && multiProfile)
+        if (tab.incognito == from.incognito) {
+            tab.openerId = from.id
+            if (inGroup) tab.groupId = from.groupId
+        }
+        insertAfter(from, tab)
+        if (inGroup && tab.incognito == from.incognito && from.groupId == null) newGroup(listOf(from, tab))
+        if (show) {
+            capture(from) { if (tab in tabs) select(tab) }
+        } else {
+            opened = tab
+            persist()
+        }
+        return tab
+    }
+
+    private fun insertAfter(from: BrowserTab, tab: BrowserTab) {
+        var i = tabs.indexOf(from)
+        if (i < 0 || tab.incognito != from.incognito) {
+            tabs += tab
+            return
+        }
+        while (i + 1 < tabs.size && tabs[i + 1].openerId == from.id) i++
+        tabs.add(i + 1, tab)
+    }
+
+    // ------------------------------------------------------------ groups
+
+    fun groupOf(tab: BrowserTab): TabGroup? = tab.groupId?.let { id -> groups.firstOrNull { it.id == id } }
+
+    fun tabsOf(group: TabGroup): List<BrowserTab> = tabs.filter { it.groupId == group.id }
+
+    /** A new group holding [members] (tabs of one mode), in the next color. */
+    fun newGroup(members: List<BrowserTab>, title: String = ""): TabGroup {
+        val incognito = members.firstOrNull()?.incognito ?: false
+        val used = groups.map { it.color }.toSet()
+        val color = (1 until GROUP_COLORS.size).firstOrNull { it !in used } ?: (groups.size % GROUP_COLORS.size)
+        val g = TabGroup(nextGroupId++, incognito, title, color)
+        groups += g
+        for (t in members) moveToGroup(t, g)
+        persist()
+        return g
+    }
+
+    /** Moves [tab] into [group] (after its tabs), or out of its group with null. */
+    fun moveToGroup(tab: BrowserTab, group: TabGroup?) {
+        if (group != null && group.incognito != tab.incognito) return
+        val old = tab.groupId
+        if (old == group?.id) return
+        tab.groupId = group?.id
+        if (group != null) {
+            // A group's tabs stay together in the list.
+            val last = tabs.indexOfLast { it.groupId == group.id && it !== tab }
+            if (last >= 0) {
+                tabs.remove(tab)
+                tabs.add(tabs.indexOfLast { it.groupId == group.id && it !== tab } + 1, tab)
+            }
+        }
+        dropIfEmpty(old)
+        persist()
+    }
+
+    fun editGroup(group: TabGroup, title: String, color: Int) {
+        group.title = title.trim()
+        group.color = color.coerceIn(GROUP_COLORS.indices)
+        persist()
+    }
+
+    /** The group goes away; its tabs stay open. */
+    fun ungroup(group: TabGroup) {
+        for (t in tabsOf(group)) t.groupId = null
+        groups.remove(group)
+        persist()
+    }
+
+    fun closeGroup(group: TabGroup) {
+        for (t in tabsOf(group)) close(t)
+        groups.remove(group)
+        persist()
+    }
+
+    /** A new tab (home page) in [group]. */
+    fun newTabIn(group: TabGroup): BrowserTab {
+        val tab = newTab(Settings.current.homePage.let(::normalize), group.incognito && multiProfile)
+        tab.groupId = group.id
+        val last = tabs.indexOfLast { it.groupId == group.id }
+        if (last >= 0) tabs.add(last + 1, tab) else tabs += tab
+        select(tab)
+        return tab
+    }
+
+    private fun dropIfEmpty(groupId: Long?) {
+        if (groupId == null || tabs.any { it.groupId == groupId }) return
+        groups.removeAll { it.id == groupId }
+    }
+
+    // ------------------------------------------------------------ switcher and thumbnails
+
+    /** The group the switcher opens on (the group bar's grid button). */
+    var switcherGroup: Long? = null
+        private set
+
+    /** Shows the tab switcher (on [group]'s panel), after taking the current page's picture. */
+    fun showSwitcher(group: TabGroup? = null) {
+        if (switcherOpen) return
+        switcherGroup = group?.id
+        capture(current) { switcherOpen = true }
+    }
+
+    fun hideSwitcher() {
+        switcherOpen = false
+    }
+
+    private var captureJob: Job? = null
+
+    /** A picture of [tab] once its page had time to draw. */
+    private fun captureLater(tab: BrowserTab) {
+        captureJob?.cancel()
+        captureJob = scope.launch {
+            delay(CAPTURE_DELAY_MS)
+            if (tab === current) capture(tab)
+        }
+    }
+
+    /**
+     * Takes [tab]'s picture as its page is on screen now (not covered by the
+     * switcher or a fullscreen video), then runs [then]. The top of the page,
+     * [THUMB_W]×[THUMB_H] at most.
+     */
+    private fun capture(tab: BrowserTab?, then: () -> Unit = {}) {
+        val wv = tab?.webView
+        if (tab == null || wv == null || switcherOpen || fullscreen != null ||
+            !wv.isAttachedToWindow || !wv.isShown || wv.width == 0 || wv.height == 0
+        ) {
+            then()
+            return
+        }
+        val srcH = minOf(wv.height, wv.width * THUMB_H / THUMB_W)
+        val h = (srcH.toLong() * THUMB_W / wv.width).toInt().coerceAtLeast(1)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // What the screen shows (GPU-drawn page, videos included).
+            val bmp = Bitmap.createBitmap(THUMB_W, h, Bitmap.Config.ARGB_8888)
+            val at = IntArray(2).also(wv::getLocationInWindow)
+            val src = Rect(at[0], at[1], at[0] + wv.width, at[1] + srcH)
+            try {
+                PixelCopy.request(activity.window, src, bmp, { r ->
+                    if (r == PixelCopy.SUCCESS) setThumbnail(tab, bmp)
+                    then()
+                }, main)
+            } catch (e: IllegalArgumentException) {
+                then()
+            }
+        } else {
+            val bmp = Bitmap.createBitmap(THUMB_W, h, Bitmap.Config.RGB_565)
+            runCatching {
+                val k = THUMB_W.toFloat() / wv.width
+                val c = Canvas(bmp)
+                c.scale(k, k)
+                c.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+                wv.draw(c)
+                setThumbnail(tab, bmp)
+            }
+            then()
+        }
+    }
+
+    private fun setThumbnail(tab: BrowserTab, bmp: Bitmap) {
+        val small = if (bmp.config == Bitmap.Config.RGB_565) bmp else bmp.copy(Bitmap.Config.RGB_565, false) ?: bmp
+        tab.thumbnail = small.asImageBitmap()
+        // Private tabs: in memory only.
+        if (!tab.incognito && tab in tabs) BrowserStore.saveThumb(tab.key, small)
+    }
+
+    /** The saved pictures of restored tabs; files of closed tabs are deleted. */
+    private fun loadThumbnails() {
+        val restored = tabs.toList()
+        BrowserStore.pruneThumbs(restored.mapTo(HashSet()) { it.key })
+        scope.launch {
+            for (t in restored) {
+                val b = withContext(Dispatchers.IO) { BrowserStore.readThumb(t.key) } ?: continue
+                if (t.thumbnail == null) t.thumbnail = b.asImageBitmap()
+            }
+        }
+    }
+
+    /** Brave's Home button: the home page, else the start page over the current one. */
+    fun goHome(tab: BrowserTab) {
+        val home = Settings.current.homePage.let(::normalize)
+        if (home.isNotEmpty()) {
+            load(tab, home)
+        } else if (!tab.isBlank) {
+            pausePage(tab)
+            closeInline(tab)
+            tab.home = true
+        }
+    }
+
     fun load(tab: BrowserTab, url: String) {
+        tab.home = false
         tab.url = url
         tab.pageHost = LinkParser.hostOf(url)
         tab.pageUrl = url
@@ -298,9 +596,15 @@ class BrowserModel(private val activity: Activity) {
     }
 
     private fun persist() {
-        val normal = tabs.filter { !it.incognito && !it.isBlank }
-        val cur = current
-        BrowserStore.saveTabs(SavedTabs(normal.map { it.url }, normal.indexOf(cur).coerceAtLeast(0)))
+        val normal = tabs.filter { !it.incognito && !it.isBlank && it.url != "about:blank" }
+        val used = normal.mapNotNullTo(HashSet()) { it.groupId }
+        BrowserStore.saveTabs(
+            SavedTabs(
+                current = normal.indexOf(current).coerceAtLeast(0),
+                tabs = normal.map { SavedTab(it.url, it.title, it.groupId, it.key) },
+                groups = groups.filter { it.id in used }.map { SavedGroup(it.id, it.title, it.color) },
+            ),
+        )
     }
 
     fun cookieManager(tab: BrowserTab): CookieManager =
@@ -342,7 +646,10 @@ class BrowserModel(private val activity: Activity) {
 
     fun clearBrowsingData() {
         for (t in tabs.toList()) close(t)
+        groups.clear()
+        switcherOpen = false
         BrowserStore.saveTabs(SavedTabs())
+        BrowserStore.pruneThumbs(emptySet())
         CookieManager.getInstance().removeAllCookies(null)
         android.webkit.WebStorage.getInstance().deleteAllData()
         WebView(activity).apply { clearCache(true); destroy() }
@@ -413,6 +720,11 @@ class BrowserModel(private val activity: Activity) {
             tab.scrollX = x
             tab.scrollY = y
         }
+        wv.setOnLongClickListener { onLongPress(tab, wv) }
+        wv.setFindListener { ordinal, count, _ ->
+            tab.findCount = count
+            tab.findMatch = if (count > 0) ordinal + 1 else 0
+        }
         wv.setDownloadListener { url, ua, disposition, mime, length ->
             Log.i(TAG, "browser: download $mime $length $url ($disposition)")
             val media = mime?.startsWith("video/") == true || mime?.startsWith("audio/") == true ||
@@ -425,6 +737,27 @@ class BrowserModel(private val activity: Activity) {
             }
         }
         return wv
+    }
+
+    /** A long press on a link or image opens its menu (else: the page's text selection). */
+    private fun onLongPress(tab: BrowserTab, wv: WebView): Boolean {
+        val hit = wv.hitTestResult
+        val extra = hit.extra?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        when (hit.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu = LinkTarget(tab, extra ?: return false, null)
+            WebView.HitTestResult.IMAGE_TYPE -> linkMenu = LinkTarget(tab, null, extra ?: return false)
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                // [extra] is the image; the link's address comes from the node.
+                val msg = Handler(Looper.getMainLooper()) { m ->
+                    val href = m.data.getString("url")?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    if (href != null || extra != null) linkMenu = LinkTarget(tab, href, extra)
+                    true
+                }.obtainMessage()
+                wv.requestFocusNodeHref(msg)
+            }
+            else -> return false
+        }
+        return true
     }
 
     private fun installScript(wv: WebView, tab: BrowserTab) {
@@ -671,6 +1004,16 @@ class BrowserModel(private val activity: Activity) {
     private inner class Client(private val tab: BrowserTab) : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
+            if (request.isForMainFrame && tab.popup) {
+                // The first page of a window a site opened: ads are closed
+                // (pageUrl is still the opener's page).
+                tab.popup = false
+                if (adBlockOn(tab) && AdBlocker.blocksPopup(url.toString(), tab.pageUrl)) {
+                    Log.i(TAG, "adblock: pop-up ${url.host} closed")
+                    main.post { if (tab in tabs) close(tab) }
+                    return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+            }
             if (!request.isForMainFrame && adBlockOn(tab)) {
                 AdBlocker.intercept(request, tab.pageUrl)?.let {
                     tab.blockedCounter.incrementAndGet()
@@ -688,8 +1031,12 @@ class BrowserModel(private val activity: Activity) {
                 return false
             }
             if (scheme == "about" || scheme == "data" || scheme == "blob") return false
-            // intent://, market://, tel:... only when the user tapped something.
-            if (request.hasGesture()) openExternally(request.url)
+            // intent://, market://, tel:... only when the user tapped something
+            // (in a new window, the tap was in the page that opened it).
+            val fresh = tab.openerId != null && !view.canGoBack() && view.url.let { it == null || it == "about:blank" }
+            if (request.hasGesture() || fresh) openExternally(request.url)
+            // A window opened only for that link: back to its page.
+            if (fresh) main.post { if (tab in tabs) close(tab) }
             return true
         }
 
@@ -709,6 +1056,7 @@ class BrowserModel(private val activity: Activity) {
         override fun onPageFinished(view: WebView, url: String) {
             syncNav(tab, view)
             if (!tab.incognito) BrowserStore.retitle(url, view.title.orEmpty())
+            if (tab === current) captureLater(tab)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -743,19 +1091,45 @@ class BrowserModel(private val activity: Activity) {
 
         override fun onReceivedTitle(view: WebView, title: String?) {
             tab.title = title.orEmpty()
-            if (!tab.incognito) BrowserStore.retitle(view.url.orEmpty(), title.orEmpty())
+            if (!tab.incognito) {
+                BrowserStore.retitle(view.url.orEmpty(), title.orEmpty())
+                persist()
+            }
         }
 
+        override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+            if (icon != null && icon.width > 0) tab.favicon = icon.asImageBitmap()
+        }
+
+        /**
+         * target=_blank links and window.open(): a new tab next to this one
+         * (in its group) that Back closes. Its WebView must not load anything
+         * before the page hands it the new window's navigation.
+         */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            // Pop-ups only from a tap; the rest are ads.
-            if (!isUserGesture) return false
+            // Pop-ups only from a tap (the renderer already blocks the rest).
+            if (!isUserGesture) {
+                Log.i(TAG, "browser: pop-up without a tap blocked on ${tab.pageHost}")
+                return false
+            }
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
             val tab2 = newTab("", tab.incognito)
             tab2.url = "about:blank"
-            tabs += tab2
-            val wv = ensureWebView(tab2) ?: return false
-            (resultMsg.obj as WebView.WebViewTransport).webView = wv
+            tab2.openerId = tab.id
+            tab2.groupId = tab.groupId
+            // Until its page starts: the opener's, for the ad blocker.
+            tab2.pageUrl = tab.pageUrl
+            tab2.pageHost = tab.pageHost
+            tab2.popup = true
+            insertAfter(tab, tab2)
+            evictIfNeeded(keep = tab2)
+            val wv = createWebView(tab2)
+            tab2.webView = wv
+            tab2.lastUsed = System.nanoTime()
+            transport.webView = wv
             resultMsg.sendToTarget()
-            select(tab2)
+            Log.i(TAG, "browser: tab ${tab2.id} opened by tab ${tab.id} (new window)")
+            capture(tab) { if (tab2 in tabs) select(tab2) }
             return true
         }
 
@@ -829,6 +1203,11 @@ class BrowserModel(private val activity: Activity) {
         private const val TAKEOVER_WAIT_MS = 4000L
         private const val COSMETIC_ORIGINS = 24
         private const val INCOGNITO = "incognito"
+
+        /** Tab pictures: the top of the page, 4:5. */
+        const val THUMB_W = 320
+        const val THUMB_H = 400
+        private const val CAPTURE_DELAY_MS = 1200L
 
         /**
          * The master playlist of manifest [m]: [m] itself when it is one, the

@@ -119,6 +119,9 @@ data class ExtractResult(
     val uploader: String? = null,
     val audioOptions: List<MediaOption> = emptyList(),
     val music: MusicBasic? = null,
+    /** Items the user picks (stories): none ticked but [focusItem] (1-based). */
+    val pickItems: Boolean = false,
+    val focusItem: Int = 0,
 )
 
 @Serializable

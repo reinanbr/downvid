@@ -6,6 +6,44 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Browser tab groups, as in Chrome and Brave: named and colored groups,
+  "Open in new tab in group" from a link, a group bar above the toolbar
+  with each tab's icon, and group cards in the tab switcher. Groups are
+  saved with the tabs.
+- Tab switcher with a picture of each page (taken when it finishes
+  loading and when you open the switcher; private tabs keep them in
+  memory only), normal/private modes, selecting tabs to group or close,
+  and "Close all tabs".
+- Long press on a link or image: open in a new tab, in a group or in a
+  private tab, copy, share or download the link; open or copy an image.
+- Brave-style browser bar and menu: Home, Bookmarks, New tab, the tab count
+  and a menu with Forward/Bookmark/Download/Reload on top, then New
+  (private) tab, History, Downloads, Find in page, Share, Desktop site and
+  Shields. A Shields button by the address shows how many ads, trackers
+  and pop-ups it blocked on the page, and turns blocking off for the site.
+- Instagram stories, from a shared link or the browser's download button,
+  with your Instagram session: every current story of the user is listed
+  with its picture, and the linked one is ticked; tick the ones to save.
+  The links of a user's stories (`/stories/user/`) and highlights work too.
+  Opening the stories this way does not mark them as seen.
+
+### Fixed
+
+- Links that open a new window (`target=_blank`, `window.open`) open in a
+  new tab next to their page; Back closes it and returns to the page.
+  Pages can no longer open pop-ups without a tap, and Shields close
+  pop-ups that go to ad hosts.
+- Instagram stories in the browser with "Open videos in the player" on:
+  DownVid's player covered the story with "Cannot play this video" (it took
+  a few-hundred-byte piece of the stream for the video). Instagram and
+  Threads videos now stay in the site's own player, pieces of a file
+  (`bytestart=`) are no longer taken for videos, and a video DownVid's
+  player can't read goes back to the page's player.
+
 ### Changed
 
 - The browser's download sheet on a page with several videos (feeds such as
@@ -155,6 +193,7 @@ First public release.
   downloads list with empty states; selectable quality cards in the download
   sheet; grouped settings with an About section.
 
-[Unreleased]: https://github.com/reinanbr/downvid/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/reinanbr/downvid/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/reinanbr/downvid/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/reinanbr/downvid/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/reinanbr/downvid/releases/tag/v0.1.0

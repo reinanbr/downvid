@@ -167,7 +167,12 @@ private fun MainScreen(request: MainRequest?, onHandled: () -> Unit, browser: ()
                     },
                     onOpenDownloads = { tab = Tab.DOWNLOADS },
                 )
-                Tab.BROWSER -> BrowserScreen(browser(), onHome = { tab = Tab.HOME })
+                Tab.BROWSER -> BrowserScreen(
+                    browser(),
+                    onHome = { tab = Tab.HOME },
+                    onDownloads = { tab = Tab.DOWNLOADS },
+                    onSettings = { tab = Tab.SETTINGS },
+                )
                 Tab.DOWNLOADS -> DownloadsScreen(jobs, loaded, snackbar)
                 Tab.SETTINGS -> SettingsScreen(snackbar, onClearBrowsing = { browser().clearBrowsingData() })
             }

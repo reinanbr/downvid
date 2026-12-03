@@ -111,18 +111,78 @@ func TestStoryAndLoggedIn(t *testing.T) {
 	if q, _ := NewQuery("https://www.instagram.com/reel/DeC7YkZJsF0/?stkn=abc"); q.Kind != "post" || q.MediaID != "4000020592146694516" {
 		t.Errorf("post query = %+v", q)
 	}
+	if q, err := NewQuery("https://www.instagram.com/stories/imkamy_what/4043496780166006225/"); err != nil ||
+		q.Username != "imkamy_what" || q.StoryPK != "4043496780166006225" || q.MediaID != q.StoryPK {
+		t.Errorf("story query = %+v, %v", q, err)
+	}
+	// One story through the media info API.
+	info := `{"items":[{"pk":"3400000000000000001","id":"3400000000000000001_123","media_type":2,"user":{"username":"someone.br"},
+	  "image_versions2":{"candidates":[{"url":"https://cdn/b.jpg"}]},"video_versions":[{"url":"https://cdn/b.mp4"}]}],"status":"ok"}`
+	if r, err := Parse([]byte(info), "3400000000000000001"); err != nil || r.Options[0].URL != "https://cdn/b.mp4" ||
+		r.PageURL != "https://www.instagram.com/stories/someone.br/3400000000000000001/" || r.Title != "@someone.br - Story" {
+		t.Errorf("story media info = %+v, %v", r, err)
+	}
+	if _, err := Parse([]byte(`{"status":"fail","message":"story_list_unavailable"}`), ""); !errors.Is(err, ErrStoryList) {
+		t.Errorf("story list err = %v", err)
+	}
+	if q, err := NewQuery("https://www.instagram.com/stories/someone.br/"); err != nil || q.Kind != "story" || q.StoryPK != "" {
+		t.Errorf("all stories query = %+v, %v", q, err)
+	}
+	if q, err := NewQuery("https://www.instagram.com/stories/highlights/17912345678901234/"); err != nil ||
+		q.Kind != "story" || q.ReelID != "highlight:17912345678901234" || q.Username != "" {
+		t.Errorf("highlight query = %+v, %v", q, err)
+	}
 
 	stories := `{"reels":{"123":{"items":[
 	  {"pk":3400000000000000000,"id":"3400000000000000000_123","media_type":1,"user":{"username":"someone.br"},
 	   "image_versions2":{"candidates":[{"url":"https://cdn/a.jpg","width":1080,"height":1920}]}},
 	  {"pk":"3400000000000000001","id":"3400000000000000001_123","media_type":2,"user":{"username":"someone.br"},
 	   "image_versions2":{"candidates":[{"url":"https://cdn/b.jpg"}]},"video_versions":[{"url":"https://cdn/b.mp4"}]}]}}}`
+	// A linked story: every story to pick from, the linked one ticked.
 	r, err := Parse([]byte(stories), "3400000000000000001")
-	if err != nil || len(r.Options) != 1 || r.Options[0].URL != "https://cdn/b.mp4" {
+	if err != nil || len(r.Options) != 2 || r.Options[1].URL != "https://cdn/b.mp4" || !r.PickItems || r.FocusItem != 2 {
 		t.Fatalf("story = %+v, %v", r, err)
 	}
-	if _, err := Parse([]byte(stories), "999"); !errors.Is(err, ErrNotFound) {
+	// An expired one: the current stories, none ticked.
+	if r, err := Parse([]byte(stories), "999"); err != nil || len(r.Options) != 2 || !r.PickItems || r.FocusItem != 0 ||
+		r.PageURL != "https://www.instagram.com/stories/someone.br/" {
+		t.Errorf("expired story = %+v, %v", r, err)
+	}
+	// Story pages name the user on the reel only.
+	page := `{"reels_media":[{"id":"123","user":{"username":"someone.br"},"items":[
+	  {"pk":"7","id":"7_123","media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn/o.jpg"}]}},
+	  {"pk":"8","id":"8_123","media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn/p.jpg"}]}}]}],"status":"ok"}`
+	if r, err := Parse([]byte(page), "8"); err != nil || r.Title != "@someone.br - Story" || r.FocusItem != 2 ||
+		r.PageURL != "https://www.instagram.com/stories/someone.br/8/" {
+		t.Errorf("story page = %+v, %v", r, err)
+	}
+	one := `{"reels_media":[{"id":"123","items":[{"pk":"7","id":"7_123","media_type":1,"user":{"username":"someone.br"},
+	  "image_versions2":{"candidates":[{"url":"https://cdn/o.jpg"}]}}]}]}`
+	if _, err := Parse([]byte(one), "999"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing story err = %v", err)
+	}
+
+	if !strings.HasSuffix(r.Title, " - Story") || r.PageURL != "https://www.instagram.com/stories/someone.br/3400000000000000001/" {
+		t.Errorf("story title=%q page=%q", r.Title, r.PageURL)
+	}
+
+	// No story in the link: every current story, one item each.
+	all, err := Parse([]byte(stories), "")
+	if err != nil || len(all.Options) != 2 || all.Options[0].Item != 1 || all.Options[1].ItemCount != 2 || !all.PickItems || all.FocusItem != 0 ||
+		all.Options[1].URL != "https://cdn/b.mp4" || all.PageURL != "https://www.instagram.com/stories/someone.br/" {
+		t.Fatalf("all stories = %+v, %v", all, err)
+	}
+	if _, err := Parse([]byte(`{"reels":{},"status":"ok"}`), ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no stories err = %v", err)
+	}
+	// Highlights, and the "reels_media" list form.
+	hl := `{"reels_media":[{"id":"highlight:179","title":"Trip","items":[
+	  {"pk":"5","id":"5_123","media_type":1,"user":{"username":"someone.br"},"original_width":1080,"original_height":1920,
+	   "image_versions2":{"candidates":[{"url":"https://cdn/h.jpg"}]}}]}],"status":"ok"}`
+	h, err := Parse([]byte(hl), "")
+	if err != nil || len(h.Options) != 1 || h.Options[0].Kind != "image" ||
+		h.PageURL != "https://www.instagram.com/stories/highlights/179/" || h.Title != "@someone.br - Trip" {
+		t.Fatalf("highlight = %+v, %v", h, err)
 	}
 
 	items := `{"items":[{"pk":"1","code":"ABC","media_type":1,"user":{"username":"u"},"original_width":1080,"original_height":1080,

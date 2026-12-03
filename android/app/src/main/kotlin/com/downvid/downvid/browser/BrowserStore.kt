@@ -1,6 +1,8 @@
 package com.downvid.downvid.browser
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.downvid.downvid.core.DvJson
 import kotlinx.coroutines.CoroutineScope
@@ -19,13 +21,29 @@ import java.io.File
 @Serializable
 data class PageEntry(val url: String, val title: String = "", val time: Long = 0)
 
+/** An open tab: [key] names its thumbnail file; [group] a [SavedGroup.id]. */
 @Serializable
-data class SavedTabs(val urls: List<String> = emptyList(), val current: Int = 0)
+data class SavedTab(val url: String, val title: String = "", val group: Long? = null, val key: String = "")
+
+@Serializable
+data class SavedGroup(val id: Long, val title: String = "", val color: Int = 0)
+
+@Serializable
+data class SavedTabs(
+    /** Before 0.3: the tabs' URLs only. */
+    val urls: List<String> = emptyList(),
+    val current: Int = 0,
+    val tabs: List<SavedTab> = emptyList(),
+    val groups: List<SavedGroup> = emptyList(),
+) {
+    val all get() = tabs.ifEmpty { urls.map { SavedTab(it) } }
+}
 
 /**
  * History (newest first, at most [HISTORY_MAX]), bookmarks and the open
- * tabs, as JSON files under files/browser. Kept in memory; writes are
- * coalesced and done off the main thread.
+ * tabs, as JSON files under files/browser, and the tabs' thumbnails
+ * (files/browser/thumbs). Kept in memory; writes are coalesced and done off
+ * the main thread.
  */
 object BrowserStore {
     private const val TAG = "DownVid"
@@ -56,6 +74,42 @@ object BrowserStore {
     }.getOrDefault(SavedTabs())
 
     fun saveTabs(tabs: SavedTabs) = write("tabs.json") { DvJson.encodeToString(SavedTabs.serializer(), tabs) }
+
+    private val thumbs get() = File(dir, "thumbs")
+
+    /** The saved thumbnail of tab [key], or null (blocking: IO threads). */
+    fun readThumb(key: String): Bitmap? {
+        if (!loaded || key.isEmpty()) return null
+        val f = File(thumbs, "$key.jpg")
+        if (!f.exists()) return null
+        return runCatching {
+            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })
+        }.getOrNull()
+    }
+
+    /** Saves the thumbnail of tab [key] (coalesced, off the main thread). */
+    fun saveThumb(key: String, bitmap: Bitmap) {
+        if (!loaded || key.isEmpty()) return
+        writeBytes("thumbs/$key.jpg") {
+            val out = java.io.ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            out.toByteArray()
+        }
+    }
+
+    fun deleteThumb(key: String) {
+        if (!loaded || key.isEmpty()) return
+        synchronized(this) { writes.remove("thumbs/$key.jpg")?.cancel() }
+        io.launch { File(thumbs, "$key.jpg").delete() }
+    }
+
+    /** Deletes the thumbnails of tabs that are no longer open ([keep]: the open ones). */
+    fun pruneThumbs(keep: Set<String>) {
+        if (!loaded) return
+        io.launch {
+            thumbs.listFiles()?.forEach { f -> if (f.name.removeSuffix(".jpg") !in keep) f.delete() }
+        }
+    }
 
     fun visit(url: String, title: String) {
         if (!loaded || !url.startsWith("http")) return
@@ -108,22 +162,27 @@ object BrowserStore {
     private fun writeList(name: String, list: List<PageEntry>) =
         write(name) { DvJson.encodeToString(ListSerializer(PageEntry.serializer()), list) }
 
+    private fun write(name: String, content: () -> String) = writeBytes(name) { content().toByteArray() }
+
     @Synchronized
-    private fun write(name: String, content: () -> String) {
+    private fun writeBytes(name: String, content: () -> ByteArray) {
         if (!loaded) return
         writes[name]?.cancel()
-        writes[name] = io.launch {
+        val job = io.launch {
             delay(WRITE_DELAY_MS)
             runCatching {
                 val tmp = File(dir, "$name.tmp")
+                tmp.parentFile?.mkdirs()
                 // Flushed before the rename: a crash or power loss must not
                 // leave an empty file in place of the history.
                 java.io.FileOutputStream(tmp).use { out ->
-                    out.write(content().toByteArray())
+                    out.write(content())
                     out.fd.sync()
                 }
                 tmp.renameTo(File(dir, name))
             }.onFailure { Log.w(TAG, "browser: cannot write $name: ${it.message}") }
         }
+        writes[name] = job
+        job.invokeOnCompletion { synchronized(this) { if (writes[name] === job) writes.remove(name) } }
     }
 }

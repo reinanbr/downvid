@@ -32,7 +32,11 @@ const (
 
 var (
 	reShortcode = regexp.MustCompile(`instagram\.com/(?:[\w.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]{6,})`)
-	reStory     = regexp.MustCompile(`instagram\.com/stories/([\w.]+)/(\d+)`)
+	// A story (/stories/user/pk/) or all of a user's current stories
+	// (/stories/user/).
+	reStory = regexp.MustCompile(`instagram\.com/stories/([\w.]+)(?:/(\d+))?/?(?:[?#]|$)`)
+	// A highlight (saved stories): /stories/highlights/<id>/.
+	reHighlight = regexp.MustCompile(`instagram\.com/stories/highlights/(\d+)`)
 )
 
 // ErrNotPost is returned for profile/story links (not handled here).
@@ -48,6 +52,10 @@ var ErrLoginRequired = errors.New("the Instagram session expired — sign in aga
 // ErrNotFound: not visible even logged in (private account you don't follow,
 // removed post, expired story).
 var ErrNotFound = errors.New("content not found: a private profile you don't follow, a removed post or an expired story")
+
+// ErrStoryList: Instagram's website no longer serves a user's (or a
+// highlight's) stories as a list; one story (its link) still works.
+var ErrStoryList = errors.New("Instagram did not list these stories: open one story and download it from there")
 
 // Code classifies errors for the app ("unavailable" offers the login).
 func Code(err error) string {
@@ -88,12 +96,15 @@ func MediaID(code string) string {
 }
 
 // Query is what the WebView needs to make the request. Kind "post" (post,
-// reel, carousel) or "story" (needs the logged-in session).
+// reel, carousel) or "story" (needs the logged-in session): one story
+// (StoryPK), all of Username's current stories (no StoryPK) or a highlight
+// (ReelID "highlight:<id>").
 type Query struct {
 	Kind         string `json:"kind"`
 	MediaID      string `json:"mediaId,omitempty"`
 	Username     string `json:"username,omitempty"`
 	StoryPK      string `json:"storyPk,omitempty"`
+	ReelID       string `json:"reelId,omitempty"`
 	Shortcode    string `json:"shortcode"`
 	AppID        string `json:"appId"`
 	DocID        string `json:"docId"`
@@ -103,11 +114,19 @@ type Query struct {
 }
 
 func NewQuery(u string) (*Query, error) {
-	if m := reStory.FindStringSubmatch(u); m != nil {
+	if m := reHighlight.FindStringSubmatch(u); m != nil {
 		return &Query{
-			Kind: "story", Username: m[1], StoryPK: m[2], AppID: AppID,
-			Referer: "https://www.instagram.com/stories/" + m[1] + "/" + m[2] + "/",
+			Kind: "story", ReelID: "highlight:" + m[1], AppID: AppID,
+			Referer: "https://www.instagram.com/stories/highlights/" + m[1] + "/",
 		}, nil
+	}
+	if m := reStory.FindStringSubmatch(u); m != nil {
+		ref := "https://www.instagram.com/stories/" + m[1] + "/"
+		if m[2] != "" {
+			ref += m[2] + "/"
+		}
+		// A story is a media item: its pk is the media id (media info API).
+		return &Query{Kind: "story", Username: m[1], StoryPK: m[2], MediaID: m[2], AppID: AppID, Referer: ref}, nil
 	}
 	code, err := Shortcode(u)
 	if err != nil {
@@ -142,11 +161,8 @@ type item struct {
 		Candidates []candidate `json:"candidates"`
 	} `json:"image_versions2"`
 	Carousel []item `json:"carousel_media"`
-	User     struct {
-		Username string `json:"username"`
-		FullName string `json:"full_name"`
-	} `json:"user"`
-	Caption *struct {
+	User     owner  `json:"user"`
+	Caption  *struct {
 		Text string `json:"text"`
 	} `json:"caption"`
 	// Threads: reposts and quotes carry the media in the shared post.
@@ -186,12 +202,11 @@ func Parse(body []byte, storyPK string) (*Result, error) {
 			Message string `json:"message"`
 		} `json:"errors"`
 		// Logged-in REST APIs.
-		Items []item `json:"items"`
-		Reels map[string]struct {
-			Items []item `json:"items"`
-		} `json:"reels"`
-		Message string `json:"message"`
-		Status  string `json:"status"`
+		Items      []item          `json:"items"`
+		Reels      map[string]reel `json:"reels"`
+		ReelsMedia []reel          `json:"reels_media"`
+		Message    string          `json:"message"`
+		Status     string          `json:"status"`
 	}
 	if err := json.Unmarshal([]byte(s), &resp); err != nil {
 		return nil, fmt.Errorf("invalid Instagram response: %w", err)
@@ -203,21 +218,28 @@ func Parse(body []byte, storyPK string) (*Result, error) {
 		switch m := strings.ToLower(resp.Message); {
 		case strings.Contains(m, "login"), strings.Contains(m, "checkpoint"):
 			return nil, ErrLoginRequired
+		case m == "story_list_unavailable":
+			return nil, ErrStoryList
 		case m != "":
 			return nil, fmt.Errorf("%w (%s)", ErrNotFound, resp.Message)
 		}
 		return nil, ErrNotFound
-	case resp.Reels != nil:
-		for _, r := range resp.Reels {
-			for i := range r.Items {
-				if r.Items[i].PK.String() == storyPK || r.Items[i].ID == storyPK || strings.HasPrefix(r.Items[i].ID, storyPK+"_") {
-					p = &r.Items[i]
+	case resp.Reels != nil || resp.ReelsMedia != nil:
+		reels := resp.ReelsMedia
+		if len(resp.Reels) > 0 {
+			reels = reels[:0]
+			for id, r := range resp.Reels {
+				if r.ID == "" {
+					r.ID = pkString(id)
 				}
+				reels = append(reels, r)
 			}
+			sort.Slice(reels, func(i, j int) bool { return reels[i].ID < reels[j].ID })
 		}
-		if p == nil {
-			return nil, ErrNotFound
-		}
+		return parseStories(reels, storyPK)
+	case len(resp.Items) > 0 && storyPK != "":
+		// Media info of a story.
+		return parseStories([]reel{{Items: resp.Items}}, storyPK)
 	case len(resp.Items) > 0:
 		p = &resp.Items[0]
 	case len(resp.Errors) > 0 && resp.Data.Media == nil:
@@ -227,11 +249,82 @@ func Parse(body []byte, storyPK string) (*Result, error) {
 	default:
 		p = resp.Data.Media.Product
 	}
-	pageURL := "https://www.instagram.com/p/" + p.Code + "/"
-	if storyPK != "" {
-		pageURL = "https://www.instagram.com/stories/" + p.User.Username + "/" + storyPK + "/"
+	return build(p, "https://www.instagram.com/p/"+p.Code+"/", "instagram")
+}
+
+// reel is a user's current stories, or a highlight ("highlight:<id>"), as
+// the stories API returns them.
+type owner struct {
+	Username string `json:"username"`
+	FullName string `json:"full_name"`
+}
+
+type reel struct {
+	ID    pkString `json:"id"`
+	Title string   `json:"title"` // highlights
+	User  owner    `json:"user"`  // story pages name the user here only
+	Items []item   `json:"items"`
+}
+
+// parseStories: the story storyPK, or with no storyPK every story of the
+// (first) reel, one item each like a carousel.
+func parseStories(reels []reel, storyPK string) (*Result, error) {
+	// The reel holding the linked story, else the first one with items.
+	var r *reel
+	focus := 0
+	for i := range reels {
+		for j := range reels[i].Items {
+			if it := &reels[i].Items[j]; storyPK != "" && (it.PK.String() == storyPK || it.ID == storyPK || strings.HasPrefix(it.ID, storyPK+"_")) {
+				r, focus = &reels[i], j+1
+			}
+		}
+		if r == nil && len(reels[i].Items) > 0 {
+			r = &reels[i]
+		}
 	}
-	return build(p, pageURL, "instagram")
+	if r == nil {
+		return nil, fmt.Errorf("%w (no current stories)", ErrNotFound)
+	}
+	for i := range r.Items {
+		if r.Items[i].User.Username == "" {
+			r.Items[i].User = r.User
+		}
+	}
+	first := r.Items[0]
+	pageURL := "https://www.instagram.com/stories/" + first.User.Username + "/"
+	if id, ok := strings.CutPrefix(r.ID.String(), "highlight:"); ok {
+		pageURL = "https://www.instagram.com/stories/highlights/" + id + "/"
+	} else if focus > 0 {
+		pageURL += storyPK + "/"
+	}
+	p := &first
+	if len(r.Items) > 1 {
+		// Every story, one item each: the user picks which to save.
+		p = &item{MediaType: 8, Carousel: r.Items, User: first.User, Images: first.Images}
+	} else if storyPK != "" && focus == 0 {
+		return nil, ErrNotFound
+	}
+	res, err := build(p, pageURL, "instagram")
+	if err != nil {
+		return nil, err
+	}
+	res.Title = storyTitle(res.Title, first.User.Username, r.Title)
+	if len(r.Items) > 1 {
+		res.PickItems, res.FocusItem = true, focus
+	}
+	return res, nil
+}
+
+// storyTitle: "@user - Story" (or the highlight's name) for stories
+// without a caption.
+func storyTitle(t, user, highlight string) string {
+	if user == "" || t != "@"+user {
+		return t
+	}
+	if highlight != "" {
+		return t + " - " + highlight
+	}
+	return t + " - Story"
 }
 
 // build turns a media item (Instagram or Threads, same schema) into options

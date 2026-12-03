@@ -106,6 +106,10 @@ fun InlinePlayer(
     var controls by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
     KeepScreenOn(ui.playing)
+    // What DownVid's player can't read goes back to the page's player.
+    LaunchedEffect(ui.unplayable) {
+        if (ui.unplayable) onClose()
+    }
     LaunchedEffect(controls, ui.playing, interaction) {
         if (controls && ui.playing) {
             delay(3000)
@@ -294,6 +298,8 @@ private class PlayerUi(player: Player) {
     var duration by mutableLongStateOf(0L)
     var position by mutableLongStateOf(0L)
     var error by mutableStateOf<String?>(null)
+    /** A format/codec error: the page's own player does better. */
+    var unplayable by mutableStateOf(false)
 }
 
 @Composable
@@ -312,6 +318,7 @@ private fun rememberPlayerUi(player: ExoPlayer): PlayerUi {
 
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.w("DownVid", "player: ${error.errorCodeName}: ${error.message}")
+                ui.unplayable = error.errorCode in 3000 until 5000 // parsing, decoding
                 ui.error = when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "The site refused the video"
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,

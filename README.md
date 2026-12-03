@@ -123,6 +123,12 @@ estimated size:
   SoundCloud, Spotify, Deezer, Apple Music) open here directly.
 - **Photos** — Instagram/Threads photos and carousels show one entry per
   item with checkboxes, so you can pick only the ones you want.
+- **Instagram stories** — a story link (or the download button on a story
+  in the browser) lists **every current story** of that account, each with
+  its picture; the one in the link is ticked and marked *Linked*. Tick the
+  ones you want and tap **Download**. Highlights and `/stories/<user>/`
+  links work the same way. Needs the optional Instagram sign-in; opening
+  the stories this way does not mark them as seen.
 
 Tap **Download**. You can close the sheet right away — the download keeps
 going in the background with a progress notification (pause/cancel). When
@@ -168,8 +174,26 @@ data) and the yt-dlp extractor version (it updates itself every 3 days;
 | <img src="docs/screenshots/browser.png" width="220" alt="DownVid's player inside a web page"> | <img src="docs/screenshots/browser-videos.png" width="220" alt="Videos found on the page"> | <img src="docs/screenshots/player.png" width="220" alt="Full player"> |
 
 The **Browser** tab (or the globe button next to *Find media*) is a full
-browser: tabs, private tabs, history, bookmarks and Brave's ad blocker. Web
-links you open with DownVid land here too.
+browser laid out like Brave: the address bar with the **Shields** button
+(how many ads, trackers and pop-ups were blocked on the page; turn them off
+for a site), and a bottom bar with **Home**, **Bookmarks**, **New tab**, the
+**tab count** and the **⋮ menu** (Forward, Bookmark, Download, Reload on top;
+New tab, New private tab, History, Downloads, Find in page, Share, Desktop
+site, Shields, Download link…, Settings). Web links you open with DownVid
+land here too.
+
+- **Tabs and tab groups** — the tab count opens the tab switcher: a grid
+  with a picture of each page, normal and private tabs, **tab groups**
+  (named, colored, shown as one card), *Select tabs* to group or close
+  several, and *Close all tabs*. A tab in a group shows the group's bar
+  above the toolbar (its tabs' icons, + for a new tab in the group).
+- **Links that open a new tab** (`target=_blank`, `window.open`) open next
+  to their page; **Back** closes the new tab and returns to the page that
+  opened it. Pop-ups that a page opens on its own (without a tap) are
+  blocked.
+- **Long press on a link**: open in a new tab, in a new tab in the group,
+  in a private tab; copy, share or download the link (and open/copy an
+  image).
 
 - Press play on a page's video and **DownVid's player plays it right there,
   in the page**, in place of the site's player (no ads, no pop-ups): tap it
@@ -177,8 +201,10 @@ links you open with DownVid land here too.
   fit, rotation; the page stays open behind it). **×** gives the page its
   own player back. Prefer the site's player? Settings → *Open videos in the
   player* off turns this into a **Play in DownVid** button.
-- The **download button** in the bottom bar counts the videos found on the
+- The **download button** in the address bar counts the videos found on the
   page and opens the same download sheet, with a ▶ to preview each quality.
+  On Instagram and Threads it gives the post (or the stories) through
+  DownVid's own extractor; their videos always stay in the site's player.
 - Sites protected with DRM (streaming services, some Vimeo videos) play in
   their own player; DownVid shows a lock and offers nothing to download.
 
@@ -196,6 +222,8 @@ links you open with DownVid land here too.
 - **Audio only**: original M4A (no conversion) or MP3 V0/320 with title,
   artist, album, year, track number and an embedded square cover.
 - **Photos**: Instagram photos and carousels (pick the items with checkboxes).
+- **Instagram stories**: every current story of the account (or a
+  highlight), with pictures, to pick from; the linked one comes ticked.
 - **Generic pages**: finds every MP4/HLS video on a web page — in the HTML,
   inline scripts, metadata, iframes, and by watching what the page's player
   requests in a hidden WebView.
@@ -204,12 +232,15 @@ links you open with DownVid land here too.
   automatic renewal of expired links, history with open/share/delete.
 - **Background downloads** with progress notifications (pause/cancel);
   parallel connections per file (1–16, Settings) speed up large downloads.
-- **Browser**: tabs, private tabs, history and bookmarks, Brave's ad and
-  tracker blocker (its engine and default lists, video ads included),
-  desktop mode, and a **▶ N** button that counts the videos of the
-  page you are on (HLS, MP4, the streams its player loads) and lists them
-  with **Download** and **Play**. "Download link…" takes any media URL with
-  its Referer, User-Agent and Cookie.
+- **Browser** with Brave's layout: tabs with page pictures, tab groups,
+  private tabs, links that open new tabs/windows, a long-press link menu,
+  find in page, history and bookmarks, Brave's ad and tracker blocker (its
+  engine and default lists, video ads and pop-ups included; **Shields**
+  shows what it blocked and turns off per site), desktop mode, and a
+  download button that counts the videos of the page you are on (HLS, MP4,
+  the streams its player loads) and lists them with **Download** and
+  **Play**. "Download link…" takes any media URL with its Referer,
+  User-Agent and Cookie.
 - **Player**: plays page videos and downloads (HLS, DASH, MP4) with
   double-tap and swipe seeking, swipe brightness/volume, hold for 2×, speed,
   lock, fit/stretch/zoom, picture-in-picture, background audio and a
@@ -494,7 +525,18 @@ they cannot be saved as MP4 without re-encoding, and files under 1 MB
   password — it only detects that the session cookie exists. The session
   lives in the app's private WebView cookie store, never leaves the device,
   and is used only when the public query is refused (`/api/v1/media/{id}/info/`
-  for posts, `/api/v1/feed/reels_media/` for stories). Sign out in Settings.
+  for posts) and for stories. Sign out in Settings.
+- **Stories**: Instagram's website stopped serving story lists through its
+  API (`/api/v1/feed/reels_media/` answers HTTP 500). `InstagramQuery` (mode
+  `storypage`) opens the story page itself with the session, as the
+  built-in browser does, and reads the stories the page embeds
+  (`xdt_api__v1__feed__reels_media`, or the page's own GraphQL responses
+  kept by a document-start script). The page stops at Instagram's
+  "View as …?" prompt, so nothing is marked as seen. Go returns every story
+  as an item (`pickItems`) with the linked one ticked (`focusItem`); when
+  the link's story has expired, the current ones are listed with none
+  ticked. If the page has no stories, a linked story still comes from the
+  media info API (a story's id is a media id).
 
 ### Threads
 
@@ -518,9 +560,25 @@ they cannot be saved as MP4 without re-encoding, and files under 1 MB
 `browser/` is a WebView browser built around finding media:
 
 - **Tabs**: at most 6 WebViews stay alive; older tabs keep only their saved
-  state and reload when selected. Open tabs, history (1000 entries) and
-  bookmarks are JSON files under `files/browser/`, written off the main
-  thread. Pages run only while the browser is on screen.
+  state and reload when selected. Open tabs (with their groups), history
+  (1000 entries) and bookmarks are JSON files under `files/browser/`,
+  written off the main thread. Pages run only while the browser is on
+  screen.
+- **Tab pictures**: `PixelCopy` of the page (a 320×400 RGB_565 picture of
+  its top) when it finishes loading and when the switcher opens, saved as
+  JPEG under `files/browser/thumbs/`; private tabs keep theirs in memory.
+- **New windows**: `setSupportMultipleWindows` + `onCreateWindow`. The new
+  tab's WebView is handed to the page through `WebViewTransport` before it
+  loads anything (loading `about:blank` first is what broke `window.open`),
+  so `target=_blank`, `window.open(url)` and `window.open('')` +
+  `document.write` all work. Windows the page opens without a tap are
+  refused (`javaScriptCanOpenWindowsAutomatically = false`), and with
+  Shields up a new window whose first request matches the blocker (ad
+  pop-ups) is closed. A new tab remembers its opener: Back from its first
+  page returns there.
+- **Instagram and Threads** keep their own video player (the page script
+  never takes it over): their players play byte ranges of files
+  (`bytestart=`), which are treated as stream segments, not videos.
 - **Private tabs** use a separate WebView profile (`androidx.webkit`
   `ProfileStore`), a new one per private session: they share nothing with
   normal tabs or with earlier private sessions, write no history, and their
@@ -839,7 +897,9 @@ services, MediaStore).
 - Private tabs need an Android System WebView recent enough to support
   multiple profiles; on older ones the "New private tab" entry is hidden.
 - Instagram content that Instagram only shows to signed-in users needs the
-  optional login; stories always do. The same goes for Threads posts hidden
+  optional login; stories always do. The story list is read from the story
+  page Instagram serves, so a change to that page can break it until
+  DownVid is updated (a linked story then still downloads on its own). The same goes for Threads posts hidden
   from visitors. Text-only Threads posts have nothing to download.
 - Android 15 limits `dataSync` foreground services to 6 hours a day; when the
   limit is reached, downloads are paused and can be resumed later.

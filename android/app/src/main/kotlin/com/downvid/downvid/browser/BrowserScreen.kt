@@ -1,9 +1,13 @@
 package com.downvid.downvid.browser
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,33 +31,44 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,10 +77,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -81,23 +98,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.draw.clipToBounds
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -121,17 +141,25 @@ import kotlinx.coroutines.launch
 /** What sheet the browser shows over the page. */
 private sealed interface BrowserSheet {
     data object Media : BrowserSheet
-    data object Tabs : BrowserSheet
+    data object Shields : BrowserSheet
     data class Pages(val bookmarks: Boolean) : BrowserSheet
     data class Manual(val url: String, val headers: Headers?) : BrowserSheet
+    data class Link(val target: LinkTarget) : BrowserSheet
 }
 
+/**
+ * The browser, laid out as Brave: the address bar with the page's media
+ * button (where Brave shows Playlist) and Shields, the page, the group bar
+ * of a grouped tab, and the bottom toolbar (Home, Bookmarks, New tab, Tabs,
+ * Menu). The tab switcher covers it all.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
+fun BrowserScreen(model: BrowserModel, onHome: () -> Unit, onDownloads: () -> Unit = {}, onSettings: () -> Unit = {}) {
     val activity = currentActivity()
     val tab = model.current
     var sheet by remember { mutableStateOf<BrowserSheet?>(null) }
+    var finding by remember { mutableStateOf(false) }
 
     DisposableEffect(model) {
         model.onPlay = { req -> openPlayer(activity, model, req) }
@@ -147,6 +175,15 @@ fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
         onPauseOrDispose { model.onPause() }
     }
     LaunchedEffect(tab == null) { if (tab == null) model.open(Settings.current.homePage.ifEmpty { null }, inNewTab = true) }
+    LaunchedEffect(tab?.id) { finding = false }
+    // A long-pressed link or image: its menu.
+    val longPressed = model.linkMenu
+    LaunchedEffect(longPressed) {
+        if (longPressed != null) {
+            sheet = BrowserSheet.Link(longPressed)
+            model.linkMenu = null
+        }
+    }
 
     // The in-page player's ExoPlayer (shared PlayerHub one). Something else
     // playing on it (the full player, a downloaded file) ends the in-page one.
@@ -164,11 +201,14 @@ fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
         onDispose { }
     }
     BackHandler(enabled = full != null) { model.exitFullscreen() }
-    BackHandler(enabled = full == null && tab != null) {
+    BackHandler(enabled = full == null && tab != null && !model.switcherOpen) {
         val wv = tab?.webView
         when {
+            finding -> finding = false
+            tab != null && tab.home -> tab.home = false
             wv != null && wv.canGoBack() -> wv.goBack()
-            tab != null && model.tabs.size > 1 && tab.url.isNotEmpty() && tab.title.isEmpty() -> model.close(tab)
+            // A tab a page opened: back to that page.
+            tab != null && model.backToOpener(tab) -> Unit
             else -> onHome()
         }
     }
@@ -191,11 +231,15 @@ fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         if (tab != null) {
             Column(Modifier.fillMaxSize()) {
-                AddressBar(model, tab)
+                if (finding && !tab.isBlank && !tab.home) {
+                    FindBar(tab, onClose = { finding = false })
+                } else {
+                    AddressBar(model, tab, onSheet = { sheet = it })
+                }
                 Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                    if (tab.isBlank) StartPage(model, tab) else PageView(model, tab)
+                    if (tab.isBlank || tab.home) StartPage(model, tab) else PageView(model, tab)
                     val v = tab.inline
-                    if (v != null && !v.fullscreen && player != null) {
+                    if (v != null && !v.fullscreen && player != null && !tab.home) {
                         InlinePlayer(
                             tab, v, player,
                             onDownload = { sheet = BrowserSheet.Media },
@@ -203,11 +247,23 @@ fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
                             onClose = { model.closeInline(tab) },
                         )
                     }
-                    PlayOfferPill(model, tab, Modifier.align(Alignment.BottomCenter))
+                    Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                        PlayOfferPill(model, tab, Modifier)
+                        OpenedNotice(model, Modifier)
+                    }
                 }
-                Toolbar(model, tab, onHome = onHome, onSheet = { sheet = it })
+                model.groupOf(tab)?.let { g -> GroupStrip(model, tab, g) }
+                Toolbar(
+                    model, tab,
+                    onHome = onHome,
+                    onSheet = { sheet = it },
+                    onFind = { finding = true },
+                    onDownloads = onDownloads,
+                    onSettings = onSettings,
+                )
             }
         }
+        if (model.switcherOpen) TabSwitcher(model)
         if (full != null) {
             AndroidView(
                 factory = { ctx -> FrameLayout(ctx).apply { setBackgroundColor(android.graphics.Color.BLACK) } },
@@ -239,12 +295,36 @@ fun BrowserScreen(model: BrowserModel, onHome: () -> Unit) {
         ) {
             when (s) {
                 BrowserSheet.Media -> tab?.let { MediaSheet(model, it, close) }
-                BrowserSheet.Tabs -> TabsSheet(model, close)
+                BrowserSheet.Shields -> tab?.let { ShieldsSheet(it) }
                 is BrowserSheet.Pages -> PagesSheet(model, s.bookmarks, close)
                 is BrowserSheet.Manual -> ManualSheet(model, s, close)
+                is BrowserSheet.Link -> LinkMenuContent(
+                    model, s.target,
+                    onCopy = { copyText(activity, it) },
+                    onShare = { shareText(activity, it) },
+                    onDownload = { url ->
+                        // Replaces this menu once it is closed.
+                        scope.launch { state.hide() }.invokeOnCompletion {
+                            sheet = BrowserSheet.Manual(url, model.headersFor(s.target.tab, url))
+                        }
+                    },
+                    close = { if (sheet is BrowserSheet.Link) close() },
+                )
             }
         }
     }
+}
+
+private fun copyText(activity: Activity, text: String) {
+    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("link", text))
+    // Android 13+ shows its own confirmation.
+    if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(activity, "Copied", Toast.LENGTH_SHORT).show()
+}
+
+private fun shareText(activity: Activity, text: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    runCatching { activity.startActivity(Intent.createChooser(send, null)) }
 }
 
 private fun streamTypeOf(url: String) = when (MediaUrls.classify(url)) {
@@ -289,33 +369,41 @@ private fun PageView(model: BrowserModel, tab: BrowserTab) {
     )
 }
 
+private val PrivateBar = Color(0xFF2B2930)
+
+/** Brave's address bar: the address, the media button (Playlist's place) and Shields. */
 @Composable
-private fun AddressBar(model: BrowserModel, tab: BrowserTab) {
+private fun AddressBar(model: BrowserModel, tab: BrowserTab, onSheet: (BrowserSheet) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val shown = if (tab.home) "" else tab.url
     var focused by remember { mutableStateOf(false) }
-    var text by remember(tab.id) { mutableStateOf(TextFieldValue(tab.url)) }
+    var text by remember(tab.id) { mutableStateOf(TextFieldValue(shown)) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val requester = remember { FocusRequester() }
-    LaunchedEffect(tab.url, focused) { if (!focused) text = TextFieldValue(tab.url) }
+    val d by tab.detector.state.collectAsStateWithLifecycle()
+    val settings by Settings.state.collectAsStateWithLifecycle()
+    LaunchedEffect(shown, focused) { if (!focused) text = TextFieldValue(shown) }
     LaunchedEffect(tab.id) { if (tab.isBlank) runCatching { requester.requestFocus() } }
+    val page = !tab.isBlank && !tab.home
 
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (tab.incognito) Color(0xFF2B2930) else scheme.surfaceContainer)
+            .background(if (tab.incognito) PrivateBar else scheme.surfaceContainer)
             .statusBarsPadding(),
     ) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = text,
                 onValueChange = { text = it },
                 singleLine = true,
-                placeholder = { Text("Search or type a web address") },
+                placeholder = { Text("Search or type URL") },
                 leadingIcon = {
                     Icon(
                         when {
                             tab.incognito -> Icons.Rounded.VisibilityOff
+                            focused || !page -> Icons.Rounded.Search
                             tab.url.startsWith("https://") -> Icons.Rounded.Lock
                             else -> Icons.Rounded.Public
                         },
@@ -324,12 +412,9 @@ private fun AddressBar(model: BrowserModel, tab: BrowserTab) {
                     )
                 },
                 trailingIcon = {
-                    if (focused && text.text.isNotEmpty()) {
-                        IconButton(onClick = { text = TextFieldValue("") }) { Icon(Icons.Rounded.Close, "Clear") }
-                    } else if (!tab.isBlank) {
-                        IconButton(onClick = { tab.webView?.let { if (tab.progress < 100) it.stopLoading() else it.reload() } }) {
-                            Icon(if (tab.progress < 100) Icons.Rounded.Close else Icons.Rounded.Refresh, if (tab.progress < 100) "Stop" else "Reload")
-                        }
+                    when {
+                        focused && text.text.isNotEmpty() -> IconButton(onClick = { text = TextFieldValue("") }) { Icon(Icons.Rounded.Close, "Clear") }
+                        !focused && page -> MediaButton(d, onClick = { onSheet(BrowserSheet.Media) })
                     }
                 },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
@@ -352,12 +437,15 @@ private fun AddressBar(model: BrowserModel, tab: BrowserTab) {
                     .heightIn(min = 48.dp)
                     .focusRequester(requester)
                     .onFocusChanged {
-                        if (it.isFocused && !focused) text = TextFieldValue(tab.url, TextRange(0, tab.url.length))
+                        if (it.isFocused && !focused) text = TextFieldValue(shown, TextRange(0, shown.length))
                         focused = it.isFocused
                     },
             )
+            if (!focused) ShieldsButton(tab, on = settings.adBlock && LinkParser.hostOf(tab.url) !in settings.adBlockAllow, enabled = page) {
+                onSheet(BrowserSheet.Shields)
+            }
         }
-        if (tab.progress in 1..99 && !tab.isBlank) {
+        if (tab.progress in 1..99 && page) {
             LinearProgressIndicator(progress = { tab.progress / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp))
         } else {
             Spacer(Modifier.height(2.dp))
@@ -365,89 +453,250 @@ private fun AddressBar(model: BrowserModel, tab: BrowserTab) {
     }
 }
 
+/** Shields: the ad blocker for this site, with what it blocked on the page. */
 @Composable
-private fun Toolbar(model: BrowserModel, tab: BrowserTab, onHome: () -> Unit, onSheet: (BrowserSheet) -> Unit) {
+private fun ShieldsButton(tab: BrowserTab, on: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val d by tab.detector.state.collectAsStateWithLifecycle()
-    val bookmarks by BrowserStore.bookmarks.collectAsStateWithLifecycle()
-    val settings by Settings.state.collectAsStateWithLifecycle()
-    var menu by remember { mutableStateOf(false) }
-    val activity = currentActivity()
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Shields" }) {
+        BadgedBox(badge = {
+            if (on && enabled && tab.blocked > 0) {
+                Badge(containerColor = scheme.tertiary) { Text(if (tab.blocked > 99) "99+" else "${tab.blocked}") }
+            }
+        }) {
+            Icon(
+                Icons.Rounded.Shield,
+                null,
+                tint = if (on && enabled) scheme.primary else scheme.outline,
+            )
+        }
+    }
+}
 
-    Surface(color = if (tab.incognito) Color(0xFF2B2930) else scheme.surfaceContainer) {
+/** Find in page, in place of the address bar (as Brave). */
+@Composable
+private fun FindBar(tab: BrowserTab, onClose: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    var query by remember(tab.id) { mutableStateOf("") }
+    val requester = remember { FocusRequester() }
+    val wv = tab.webView
+    LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
+    LaunchedEffect(query, wv) {
+        tab.findMatch = 0
+        tab.findCount = 0
+        if (query.isEmpty()) wv?.clearMatches() else wv?.findAllAsync(query)
+    }
+    DisposableEffect(wv) { onDispose { wv?.clearMatches() } }
+    Column(Modifier.fillMaxWidth().background(if (tab.incognito) PrivateBar else scheme.surfaceContainer).statusBarsPadding()) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("Find in page") },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        Text(
+                            "${tab.findMatch}/${tab.findCount}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onSearch = { wv?.findNext(true) }),
+                shape = RoundedCornerShape(24.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedContainerColor = scheme.surfaceContainerHighest,
+                    unfocusedContainerColor = scheme.surfaceContainerHighest,
+                ),
+                textStyle = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(requester),
+            )
+            IconButton(onClick = { wv?.findNext(false) }, enabled = tab.findCount > 0) { Icon(Icons.Rounded.KeyboardArrowUp, "Previous match") }
+            IconButton(onClick = { wv?.findNext(true) }, enabled = tab.findCount > 0) { Icon(Icons.Rounded.KeyboardArrowDown, "Next match") }
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close find") }
+        }
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+/** Brave's bottom toolbar: Home, Bookmarks, New tab, Tabs and the menu. */
+@Composable
+private fun Toolbar(
+    model: BrowserModel,
+    tab: BrowserTab,
+    onHome: () -> Unit,
+    onSheet: (BrowserSheet) -> Unit,
+    onFind: () -> Unit,
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    val count = model.tabs.count { it.incognito == tab.incognito }
+
+    Surface(color = if (tab.incognito) PrivateBar else scheme.surfaceContainer) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().imePadding().height(56.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { tab.webView?.goBack() }, enabled = tab.canGoBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            IconButton(onClick = { tab.webView?.goForward() }, enabled = tab.canGoForward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
-            MediaButton(d, onClick = { onSheet(BrowserSheet.Media) })
-            IconButton(
-                onClick = { onSheet(BrowserSheet.Tabs) },
-                modifier = Modifier.semantics { contentDescription = "Tabs" },
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Transparent,
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, scheme.onSurface),
-                    modifier = Modifier.size(24.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("${model.tabs.size}", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+            IconButton(onClick = { model.goHome(tab) }) { Icon(Icons.Rounded.Home, "Home") }
+            IconButton(onClick = { onSheet(BrowserSheet.Pages(bookmarks = true)) }) { Icon(Icons.Rounded.BookmarkBorder, "Bookmarks") }
+            IconButton(onClick = { model.open(Settings.current.homePage.ifEmpty { null }, incognito = tab.incognito, inNewTab = true) }) {
+                Icon(Icons.Rounded.AddCircleOutline, if (tab.incognito) "New private tab" else "New tab", Modifier.size(28.dp))
+            }
+            IconButton(onClick = { model.showSwitcher() }, modifier = Modifier.semantics { contentDescription = "Tabs ($count)" }) {
+                TabCountIcon(count, LocalContentColor.current)
             }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Menu") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val host = LinkParser.hostOf(tab.url)
-                    val bookmarked = bookmarks.any { it.url == tab.url }
-                    MenuItem(Icons.Rounded.Add, "New tab") { menu = false; model.open(Settings.current.homePage.ifEmpty { null }, incognito = false, inNewTab = true) }
-                    if (model.incognitoSupported) {
-                        MenuItem(Icons.Rounded.VisibilityOff, "New private tab") { menu = false; model.open(null, incognito = true, inNewTab = true) }
-                    }
-                    HorizontalDivider()
-                    if (!tab.isBlank) {
-                        MenuItem(if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, if (bookmarked) "Remove bookmark" else "Bookmark") {
-                            menu = false
-                            BrowserStore.toggleBookmark(tab.url, tab.title)
-                        }
-                    }
-                    MenuItem(Icons.Rounded.Bookmark, "Bookmarks") { menu = false; onSheet(BrowserSheet.Pages(bookmarks = true)) }
-                    MenuItem(Icons.Rounded.History, "History") { menu = false; onSheet(BrowserSheet.Pages(bookmarks = false)) }
-                    MenuItem(Icons.Rounded.Download, "Download link…") { menu = false; onSheet(BrowserSheet.Manual("", null)) }
-                    if (!tab.isBlank) {
-                        HorizontalDivider()
-                        MenuItem(Icons.Rounded.DesktopWindows, if (tab.desktop) "Mobile site" else "Desktop site") {
-                            menu = false
-                            model.setDesktop(tab, !tab.desktop)
-                        }
-                        if (settings.adBlock && host != null) {
-                            val allowed = host in settings.adBlockAllow
-                            MenuItem(Icons.Rounded.Shield, if (allowed) "Block ads on this site" else "Allow ads on this site (${tab.blocked} blocked)") {
-                                menu = false
-                                Settings.update { s -> s.copy(adBlockAllow = if (allowed) s.adBlockAllow - host else s.adBlockAllow + host) }
-                                tab.webView?.reload()
-                            }
-                        }
-                        MenuItem(Icons.Rounded.Share, "Share page") {
-                            menu = false
-                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url)
-                            runCatching { activity.startActivity(Intent.createChooser(send, null)) }
-                        }
-                    }
-                    HorizontalDivider()
-                    MenuItem(Icons.Rounded.Home, "DownVid home") { menu = false; onHome() }
-                }
+                BrowserMenu(
+                    model, tab, expanded = menu,
+                    dismiss = { menu = false },
+                    onHome = onHome, onSheet = onSheet, onFind = onFind, onDownloads = onDownloads, onSettings = onSettings,
+                )
             }
         }
+    }
+}
+
+/** Brave's menu: a row of page actions, then the browser's items. */
+@Composable
+private fun BrowserMenu(
+    model: BrowserModel,
+    tab: BrowserTab,
+    expanded: Boolean,
+    dismiss: () -> Unit,
+    onHome: () -> Unit,
+    onSheet: (BrowserSheet) -> Unit,
+    onFind: () -> Unit,
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val activity = currentActivity()
+    val bookmarks by BrowserStore.bookmarks.collectAsStateWithLifecycle()
+    val page = !tab.isBlank && !tab.home
+    val bookmarked = page && bookmarks.any { it.url == tab.url }
+    fun act(f: () -> Unit) {
+        dismiss()
+        f()
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = dismiss, modifier = Modifier.widthIn(min = 248.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            IconButton(onClick = { act { tab.webView?.goForward() } }, enabled = tab.canGoForward && page) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward")
+            }
+            IconButton(onClick = { act { BrowserStore.toggleBookmark(tab.url, tab.title) } }, enabled = page) {
+                Icon(if (bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder, if (bookmarked) "Remove bookmark" else "Bookmark")
+            }
+            IconButton(onClick = { act { onSheet(BrowserSheet.Media) } }, enabled = page) { Icon(Icons.Rounded.Download, "Download from this page") }
+            IconButton(onClick = { act { tab.webView?.let { if (tab.progress < 100) it.stopLoading() else it.reload() } } }, enabled = page) {
+                Icon(if (tab.progress < 100 && page) Icons.Rounded.Close else Icons.Rounded.Refresh, if (tab.progress < 100) "Stop" else "Reload")
+            }
+        }
+        HorizontalDivider()
+        MenuItem(Icons.Rounded.Add, "New tab") { act { model.open(Settings.current.homePage.ifEmpty { null }, incognito = false, inNewTab = true) } }
+        if (model.incognitoSupported) {
+            MenuItem(Icons.Rounded.VisibilityOff, "New private tab") { act { model.open(null, incognito = true, inNewTab = true) } }
+        }
+        HorizontalDivider()
+        MenuItem(Icons.Rounded.Bookmark, "Bookmarks") { act { onSheet(BrowserSheet.Pages(bookmarks = true)) } }
+        MenuItem(Icons.Rounded.History, "History") { act { onSheet(BrowserSheet.Pages(bookmarks = false)) } }
+        MenuItem(Icons.Rounded.DownloadForOffline, "Downloads") { act(onDownloads) }
+        if (page) {
+            HorizontalDivider()
+            MenuItem(Icons.Rounded.Search, "Find in page") { act(onFind) }
+            MenuItem(Icons.Rounded.Share, "Share…") { act { shareText(activity, tab.url) } }
+            DropdownMenuItem(
+                text = { Text("Desktop site") },
+                leadingIcon = { Icon(Icons.Rounded.DesktopWindows, null) },
+                trailingIcon = { Checkbox(checked = tab.desktop, onCheckedChange = null) },
+                onClick = { act { model.setDesktop(tab, !tab.desktop) } },
+            )
+            MenuItem(Icons.Rounded.Shield, "Shields") { act { onSheet(BrowserSheet.Shields) } }
+        }
+        MenuItem(Icons.Rounded.Link, "Download link…") { act { onSheet(BrowserSheet.Manual("", null)) } }
+        HorizontalDivider()
+        MenuItem(Icons.Rounded.Settings, "Settings") { act(onSettings) }
+        MenuItem(Icons.Rounded.Home, "DownVid home") { act(onHome) }
     }
 }
 
 @Composable
 private fun MenuItem(icon: ImageVector, text: String, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null) }, onClick = onClick)
+}
+
+/** Brave's Shields panel for the page's site. */
+@Composable
+private fun ShieldsSheet(tab: BrowserTab) {
+    val scheme = MaterialTheme.colorScheme
+    val settings by Settings.state.collectAsStateWithLifecycle()
+    val host = LinkParser.hostOf(tab.url)
+    val on = settings.adBlock && host != null && host !in settings.adBlockAllow
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TabIcon(tab, 18.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(host ?: tab.url, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(20.dp))
+        Box(
+            Modifier.size(88.dp).clip(CircleShape).background((if (on) scheme.primary else scheme.outline).copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Shield, null, Modifier.size(52.dp), tint = if (on) scheme.primary else scheme.outline)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (on) "Shields are UP" else "Shields are DOWN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (on) "Ads and trackers are blocked on this site" else "This site is not protected",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = on,
+                enabled = settings.adBlock && host != null,
+                onCheckedChange = { up ->
+                    if (host != null) {
+                        Settings.update { s -> s.copy(adBlockAllow = if (up) s.adBlockAllow - host else s.adBlockAllow + host) }
+                        tab.webView?.reload()
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        Surface(shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (on) "${tab.blocked}" else "–",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (on) scheme.primary else scheme.outline,
+                )
+                Spacer(Modifier.width(16.dp))
+                Text("Ads, trackers and pop-ups blocked on this page", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            if (!settings.adBlock) "The ad blocker is off in Settings."
+            else "If a site doesn't work right, turn Shields down for it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 /** "▶ N": videos found on the page. */
@@ -465,7 +714,7 @@ private fun MediaButton(d: DetectedMedia, onClick: () -> Unit) {
             Icon(
                 if (d.drm && n == 0) Icons.Rounded.Lock else Icons.Rounded.Download,
                 "Videos on this page",
-                tint = if (n > 0) scheme.primary else androidx.compose.material3.LocalContentColor.current,
+                tint = if (n > 0) scheme.primary else LocalContentColor.current,
             )
         }
     }
@@ -507,7 +756,7 @@ private fun StartPage(model: BrowserModel, tab: BrowserTab) {
                 Text(if (tab.incognito) "Private tab" else "Browse and download", style = MaterialTheme.typography.titleLarge)
                 Text(
                     if (tab.incognito) "History, cookies and site data of private tabs are deleted when you close the last one."
-                    else "Open a page with a video: the download button below counts what it finds.",
+                    else "Open a page with a video: the download button in the address bar counts what it finds.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 32.dp, vertical = 4.dp),
@@ -590,55 +839,6 @@ private fun MediaSheet(model: BrowserModel, tab: BrowserTab, close: () -> Unit) 
             },
             onClose = close,
         )
-    }
-}
-
-@Composable
-private fun TabsSheet(model: BrowserModel, close: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Column(Modifier.padding(bottom = 16.dp)) {
-        Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Tabs", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { model.open(Settings.current.homePage.ifEmpty { null }, incognito = false, inNewTab = true); close() }) {
-                Icon(Icons.Rounded.Add, null)
-                Text("New")
-            }
-            if (model.incognitoSupported) {
-                TextButton(onClick = { model.open(null, incognito = true, inNewTab = true); close() }) {
-                    Icon(Icons.Rounded.VisibilityOff, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Private")
-                }
-            }
-        }
-        LazyColumn(Modifier.heightIn(max = 480.dp)) {
-            items(model.tabs.toList(), key = { it.id }) { t ->
-                val selected = t === model.current
-                Surface(
-                    onClick = { model.select(t); close() },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) scheme.primaryContainer else scheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (t.incognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Public, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(t.title.ifBlank { if (t.isBlank) "New tab" else t.url }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                            if (!t.isBlank) {
-                                Text(LinkParser.hostOf(t.url).orEmpty(), maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                            }
-                        }
-                        IconButton(onClick = { model.close(t) }) { Icon(Icons.Rounded.Close, "Close tab") }
-                    }
-                }
-            }
-        }
-        if (model.tabs.any { it.incognito }) {
-            TextButton(onClick = { model.closeAll(incognito = true) }, modifier = Modifier.padding(horizontal = 12.dp)) {
-                Text("Close private tabs")
-            }
-        }
     }
 }
 

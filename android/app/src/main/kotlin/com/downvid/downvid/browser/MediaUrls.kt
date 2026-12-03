@@ -17,9 +17,10 @@ object MediaUrls {
     // (Wikimedia: .../Big_Buck_Bunny.webm/960px--Big_Buck_Bunny.webm.jpg).
     private val NOT_MEDIA_RE = Regex("""\.(?:jpe?g|png|gif|webp|avif|svg|ico|bmp|css|js|mjs|html?|json|txt|xml|woff2?)$""", RegexOption.IGNORE_CASE)
 
-    // fMP4 segments and init sections that use ".mp4" (DASH/HLS players).
+    // fMP4 segments and init sections that use ".mp4" (DASH/HLS players);
+    // byte ranges of a file (Instagram/Facebook CDN: "&bytestart=0&byteend=823").
     private val SEGMENT_NAME_RE = Regex(
-        """(?:^|[/_.-])(?:seg|segment|chunk|frag|fragment|init|part)[-_]?\d*[^/]*\.(?:mp4|m4v)(?:$|[?#])|/range/\d+-\d+|[?&](?:range|bytes)=\d+-\d+""",
+        """(?:^|[/_.-])(?:seg|segment|chunk|frag|fragment|init|part)[-_]?\d*[^/]*\.(?:mp4|m4v)(?:$|[?#])|/range/\d+-\d+|[?&](?:range|bytes)=\d+-\d+|[?&]bytestart=\d+""",
         RegexOption.IGNORE_CASE,
     )
 

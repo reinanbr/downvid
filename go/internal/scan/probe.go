@@ -69,6 +69,11 @@ type Result struct {
 	Thumbnail string    `json:"thumbnail,omitempty"`
 	Options   []Option  `json:"options"`
 	Skipped   []Skipped `json:"skipped,omitempty"`
+
+	// Carousels whose items the user picks (stories): items start
+	// unticked, except FocusItem (1-based; the linked story).
+	PickItems bool `json:"pickItems,omitempty"`
+	FocusItem int  `json:"focusItem,omitempty"`
 }
 
 const (
