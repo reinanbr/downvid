@@ -23,11 +23,11 @@ import kotlinx.coroutines.withContext
  * Every mutation (start, pause, resume, retry, save again, cancel, remove,
  * replace) goes through here, and every one that can leave a job active
  * starts [DownloadService], which publishes finished files. Before this, UI
- * code resumed jobs in Go directly and nothing saved them (commit 9a9fa64).
+ * code resumed jobs in the core directly and nothing saved them (commit 9a9fa64).
  *
  * [jobs] is fed by one long-poll loop over the core's change feed
- * (jobs.Await): it runs only while someone collects (UI or the service),
- * receives only the jobs that changed, and blocks in Go when nothing moves,
+ * (jobs::Manager::await_changes): it runs only while someone collects (UI or the service),
+ * receives only the jobs that changed, and blocks in the core when nothing moves,
  * so an idle queue costs no wakeups.
  */
 object JobController {
@@ -60,7 +60,7 @@ object JobController {
         app = context.applicationContext
         scope.launch(Dispatchers.IO) {
             val initial = try {
-                GoCore.ensureInit()
+                RustCore.ensureInit()
             } catch (e: Exception) {
                 Log.e(TAG, "core init failed", e)
                 null
@@ -81,8 +81,8 @@ object JobController {
             val changes = try {
                 // Not cancellable mid-call: when nobody watches any more, the
                 // result of the last (≤30 s) wait is discarded by withContext.
-                withContext(Dispatchers.IO) { GoCore.awaitBlocking(version, AWAIT_MS) }
-            } catch (e: GoError) {
+                withContext(Dispatchers.IO) { RustCore.awaitBlocking(version, AWAIT_MS) }
+            } catch (e: CoreError) {
                 Log.e(TAG, "job feed: ${e.message}")
                 delay(2000)
                 continue
@@ -121,7 +121,7 @@ object JobController {
 
     /** Queues a download; returns its id. */
     suspend fun download(req: DownloadRequest): Long {
-        val id = GoCore.download(req)
+        val id = RustCore.download(req)
         Log.i(TAG, "job $id queued: ${req.kind} ${req.meta.title}")
         DownloadService.ensureRunning(app)
         return id
@@ -139,21 +139,21 @@ object JobController {
         }
     }
 
-    fun pause(id: Long) = mutate("pause", id, false) { GoCore.pause(id) }
+    fun pause(id: Long) = mutate("pause", id, false) { RustCore.pause(id) }
 
     /** Resumes a paused job, retries a failed one, or saves again a file whose save failed. */
-    fun resume(id: Long) = mutate("resume", id, true) { GoCore.resume(id) }
+    fun resume(id: Long) = mutate("resume", id, true) { RustCore.resume(id) }
 
-    fun cancel(id: Long) = mutate("cancel", id, false) { GoCore.cancel(id) }
+    fun cancel(id: Long) = mutate("cancel", id, false) { RustCore.cancel(id) }
 
-    fun remove(id: Long) = mutate("remove", id, false) { GoCore.remove(id) }
+    fun remove(id: Long) = mutate("remove", id, false) { RustCore.remove(id) }
 
     /** New sources for an expired job (renewed link); it is queued again. */
     fun replace(id: Long, option: MediaOption, headers: Headers) =
-        mutate("replace", id, true) { GoCore.replace(id, option.url, option.audioUrl, headers, option.chunkSize) }
+        mutate("replace", id, true) { RustCore.replace(id, option.url, option.audioUrl, headers, option.chunkSize) }
 
     /** Called by DownloadService once the file is published (or failed). */
-    fun markSaved(id: Long, saved: SavedFile) = GoCore.markSaved(id, saved)
+    fun markSaved(id: Long, saved: SavedFile) = RustCore.markSaved(id, saved)
 
-    fun saveFailed(id: Long, message: String) = GoCore.saveFailed(id, message)
+    fun saveFailed(id: Long, message: String) = RustCore.saveFailed(id, message)
 }

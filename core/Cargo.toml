@@ -1,0 +1,29 @@
+[package]
+name = "dvcore-android"
+version = "0.4.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-only"
+description = "DownVid's native core: the shared dvcore engine behind the app's one JNI call"
+
+[lib]
+# libdvcore.so, loaded by com.downvid.downvid.core.DvCore. The engine
+# dependency is renamed (`engine`) so this library can keep the name.
+name = "dvcore"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The download engine shared with the CLI and the web server.
+engine = { package = "dvcore", git = "https://github.com/reinanbr/downvid_cli", tag = "v0.4.1" }
+jni = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Unwinding, not abort: a panic is caught at the JNI boundary and becomes an
+# error response instead of killing the app.
+panic = "unwind"
+strip = true

@@ -33,7 +33,7 @@ import java.io.File
 /**
  * Foreground service that keeps the download queue alive.
  *
- * Downloads run in the Go core (persistent queue, go/internal/jobs). The
+ * Downloads run in the Rust core (persistent queue, dvcore's jobs). The
  * service follows [JobController.jobs] (pushed by the core's change feed, no
  * polling) and, for every active job, shows a notification (queued /
  * downloading with Pause + Cancel / waiting for network). Finished files are

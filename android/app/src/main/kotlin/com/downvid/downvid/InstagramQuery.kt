@@ -20,11 +20,11 @@ import org.json.JSONObject
  * who are not logged in: opens the site in a hidden WebView (a real Chrome),
  * reads the page's session token and runs the site's own post query
  * (/api/graphql). Only public content is returned; the response is parsed by
- * the Go core (internal/instagram). Media files are then downloaded by Go
+ * the core (dvcore's instagram module). Media files are then downloaded by the core
  * from Instagram's CDN, which needs no session.
  *
  * Mode "threads" opens a Threads post page instead and returns the post data
- * the page embeds (same media schema, parsed by internal/instagram too).
+ * the page embeds (same media schema, parsed by the instagram module too).
  * Mode "storypage" opens a story page with the user's session and returns
  * every story the page embeds (the user picks which to save). The page only
  * asks "View as …?": nothing is marked as seen.
@@ -140,7 +140,7 @@ class InstagramQuery(private val activity: Activity) {
               if (e) { try { lsd = JSON.parse(e.textContent).l; } catch (_) {} }
             }
             const csrf = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1] || '';
-            // Current query id, as preloaded by the page; Go's value is the fallback.
+            // Current query id, as preloaded by the page; the core's value is the fallback.
             const qid = (html.match(new RegExp('"queryID":"(\\d+)","variables":\\{[^}]*\\},"queryName":"' + Q.friendlyName + '"')) || [])[1];
             const docId = qid || Q.docId;
             const body = new URLSearchParams({
@@ -167,7 +167,7 @@ class InstagramQuery(private val activity: Activity) {
 
     /**
      * Logged-in requests (the user's own session): media info for a post,
-     * the user's current stories (Go picks the shared one, or lists them
+     * the user's current stories (the core picks the shared one, or lists them
      * all) or a highlight.
      */
     private fun loggedInScript(q: JSONObject) = """
@@ -268,7 +268,7 @@ class InstagramQuery(private val activity: Activity) {
      * Threads: the post page embeds its data in <script type="application/json">
      * tags, or fetches it after loading (kept by [MEDIA_HOOK]). Sends
      * {url, scripts} with the data that mentions the post; without any,
-     * {url, html} with the page as served. The URL gives Go the post code of
+     * {url, html} with the page as served. The URL gives the core the post code of
      * share links (redirected to the post).
      */
     private fun threadsScript(q: JSONObject) = """

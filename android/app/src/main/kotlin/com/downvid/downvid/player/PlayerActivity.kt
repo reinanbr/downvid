@@ -101,7 +101,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.downvid.downvid.core.Candidate
 import com.downvid.downvid.core.ExtractResult
-import com.downvid.downvid.core.GoCore
+import com.downvid.downvid.core.RustCore
 import com.downvid.downvid.core.Settings
 import com.downvid.downvid.ui.BrowserSheetContent
 import com.downvid.downvid.ui.DownVidTheme
@@ -664,7 +664,7 @@ private suspend fun detectedFor(item: PlayItem): ExtractResult {
     val d = item.detected ?: ExtractResult(pageUrl = item.pageUrl.ifEmpty { item.url }, title = item.title)
     if (d.options.any { it.url == item.url || it.group == item.url }) return d
     return try {
-        val r = GoCore.probe(
+        val r = RustCore.probe(
             d.pageUrl,
             listOf(Candidate(item.url, "webview", referer = item.headers.referer, cookie = item.headers.cookie)),
             item.headers,

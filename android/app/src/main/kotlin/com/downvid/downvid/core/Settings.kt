@@ -83,7 +83,7 @@ object Settings {
         )
     }
 
-    /** Applies a change, persists it asynchronously and tells the Go core when needed. */
+    /** Applies a change, persists it asynchronously and tells the core when needed. */
     fun update(change: (AppSettings) -> AppSettings) {
         val old = _state.value
         val new = change(old)
@@ -106,7 +106,7 @@ object Settings {
             putBoolean("playerBackgroundAudio", new.playerBackgroundAudio)
         }
         if (new.maxConcurrent != old.maxConcurrent || new.connections != old.connections) {
-            GoCore.settingsAsync(new.maxConcurrent, new.connections)
+            RustCore.settingsAsync(new.maxConcurrent, new.connections)
         }
     }
 }

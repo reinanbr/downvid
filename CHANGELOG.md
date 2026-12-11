@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+### Changed
+
+- The core is now Rust, shared with the CLI and the web: the Go core
+  (`go/`) is replaced by
+  [dvcore](https://github.com/reinanbr/downvid_cli/tree/main/crates/dvcore),
+  DownVid's download engine, behind a thin JNI library (`core/`,
+  still `libdvcore.so` with the same `nativeCall` API, so the queue in
+  `jobs.json` and partial downloads carry over). No garbage collector or
+  runtime of its own; memory is bounded by fixed write buffers per
+  connection and bounded event queues, and downloads run on a bounded set
+  of threads. A connection that finishes its part takes over half of the
+  largest part still pending, and slow connections are reopened.
+- The connection setting (default 8) now also applies to HLS segments.
+- Smaller app: the core library takes 5.3 MB instead of 7.9 MB once
+  installed on arm64 (3.6 MB instead of 7.8 MB on 32-bit ARM), and each
+  APK is 0.5 to 1.1 MB smaller.
+- The core logs to logcat under the `DownVid-Core` tag (was `DownVid-Go`).
+
+### Removed
+
+- The Go core, its vendored gomedia copy and `scripts/build_go.sh`; Go is no
+  longer needed to build the app. `scripts/build_rust.sh` builds the core and
+  the ad blocker.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
@@ -193,7 +219,8 @@ First public release.
   downloads list with empty states; selectable quality cards in the download
   sheet; grouped settings with an About section.
 
-[Unreleased]: https://github.com/reinanbr/downvid/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/reinanbr/downvid/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/reinanbr/downvid/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/reinanbr/downvid/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/reinanbr/downvid/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/reinanbr/downvid/releases/tag/v0.1.0

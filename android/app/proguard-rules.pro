@@ -1,5 +1,5 @@
-# JNI entry points implemented in Go (go/dvcore/jni_android.go): the native
-# method names are part of the ABI and must not be renamed.
+# JNI entry point implemented in Rust (core/src/lib.rs): the native method
+# names are part of the ABI and must not be renamed.
 -keepclasseswithmembernames class com.downvid.downvid.core.DvCore {
     native <methods>;
 }

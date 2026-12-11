@@ -12,8 +12,8 @@ import java.util.concurrent.Future
 
 /**
  * Thin wrapper over youtubedl-android: runs `yt-dlp -J` and exposes the
- * bundled ffmpeg to the Go core. Parsing, format selection and downloads
- * happen in Go.
+ * bundled ffmpeg to the Rust core. Parsing, format selection and downloads
+ * happen in the core.
  */
 object YtDlp {
     private const val TAG = "DownVid"
@@ -168,7 +168,7 @@ object YtDlp {
         YoutubeDL.getInstance().destroyProcessById(processId)
     }
 
-    /** ffmpeg executable + its library dir, for the Go core (os/exec). */
+    /** ffmpeg executable + its library dir, for the Rust core (it runs it as a child process). */
     fun ffmpegTools(): Map<String, String> {
         awaitInit()
         return ffmpegPaths(appContext)

@@ -124,8 +124,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.downvid.downvid.core.Candidate
 import com.downvid.downvid.core.ExtractResult
-import com.downvid.downvid.core.GoCore
 import com.downvid.downvid.core.Headers
+import com.downvid.downvid.core.RustCore
 import com.downvid.downvid.core.Settings
 import com.downvid.downvid.extract.LinkParser
 import com.downvid.downvid.player.PlayItem
@@ -932,7 +932,7 @@ private fun ManualSheet(model: BrowserModel, s: BrowserSheet.Manual, close: () -
                 error = null
                 scope.launch {
                     try {
-                        val probe = GoCore.probe(
+                        val probe = RustCore.probe(
                             referer.ifBlank { url },
                             listOf(Candidate(url.trim(), "direct", referer = referer.ifBlank { null }, cookie = cookie.ifBlank { null })),
                             headers,
