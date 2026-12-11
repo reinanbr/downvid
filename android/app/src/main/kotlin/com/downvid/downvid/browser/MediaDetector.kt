@@ -5,9 +5,9 @@ import android.os.Looper
 import android.util.Log
 import com.downvid.downvid.core.Candidate
 import com.downvid.downvid.core.ExtractResult
-import com.downvid.downvid.core.GoCore
 import com.downvid.downvid.core.Headers
 import com.downvid.downvid.core.MediaOption
+import com.downvid.downvid.core.RustCore
 import com.downvid.downvid.core.Skipped
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,7 +39,7 @@ data class DetectedMedia(
 /**
  * Per-tab media detector: candidates come from the network
  * (shouldInterceptRequest), the injected script and page downloads; they are
- * deduplicated, batched for [DEBOUNCE_MS] and resolved by the Go core
+ * deduplicated, batched for [DEBOUNCE_MS] and resolved by the core
  * (variants, sizes; live/DRM/previews flagged) with the page's session
  * (cookies, Referer, User-Agent). Main thread, except [onNetwork].
  */
@@ -141,7 +141,7 @@ class MediaDetector(
         val page = _state.value.pageUrl
         _state.value = _state.value.copy(pending = _state.value.pending + 1)
         try {
-            val r = GoCore.probe(page, batch, headers(), skipPage = true)
+            val r = RustCore.probe(page, batch, headers(), skipPage = true)
             if (gen != generation) return
             val cur = _state.value
             val keys = cur.options.mapTo(HashSet()) { it.key }

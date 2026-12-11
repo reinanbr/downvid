@@ -19,33 +19,34 @@ env:
 
 jobs:
   test:
-    name: Tests (Go + Rust + Kotlin)
+    name: Tests (Rust + Kotlin)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
-      # The ad blocker (Brave's adblock-rust); the tests include the
-      # bundled engine (assets/adblock).
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: adblock
+          workspaces: |
+            core
+            adblock
 
-      - name: Rust tests
+      # The download core: the JNI wrapper over dvcore (the shared engine,
+      # tested in its own repository). The tests run the API end to end,
+      # a download through the job queue included.
+      - name: Core tests and clippy
+        working-directory: core
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      # The ad blocker (Brave's adblock-rust); the tests include the
+      # bundled engine (assets/adblock).
+      - name: Ad blocker tests
         working-directory: adblock
         run: |
           rustup target add aarch64-linux-android
           cargo test --release --locked
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
-
-      - name: Go vet and tests
-        working-directory: go
-        run: |
-          go vet ./...
-          go test -race ./...
 
       - uses: actions/setup-java@v5
         with:
@@ -59,8 +60,8 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
-      # The unit tests need the app compiled, which builds the Go core and
-      # the ad blocker for one ABI first.
+      # The unit tests need the app compiled, which builds the core and the
+      # ad blocker for one ABI first.
       - name: Kotlin unit tests
         working-directory: android
         env:
@@ -79,14 +80,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
-
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: adblock
+          workspaces: |
+            core
+            adblock
 
       - name: Rust Android targets
         run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android

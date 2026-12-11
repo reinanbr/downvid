@@ -4,8 +4,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * JSON settings shared by every Go call. Defaults are encoded: Go fills a
- * missing field with its zero value, not with the Kotlin default (a
+ * JSON settings shared by every core call. Defaults are encoded: the core
+ * fills a missing field with its zero value, not with the Kotlin default (a
  * `SavedFile` of a video used to reach the core without its "video/mp4"
  * and came back with an empty MIME type, which no app would open).
  */
@@ -16,7 +16,7 @@ val DvJson = Json {
     coerceInputValues = true
 }
 
-/** One downloadable choice (scan.Option in Go). */
+/** One downloadable choice (dvcore's model::MediaOption). */
 @Serializable
 data class MediaOption(
     val id: String = "",
@@ -76,7 +76,7 @@ data class MediaOption(
 @Serializable
 data class Skipped(val url: String = "", val reason: String = "")
 
-/** What yt-dlp / the page / Instagram know about a song (music.Basic). */
+/** What yt-dlp / the page / Instagram know about a song (music::Basic). */
 @Serializable
 data class MusicBasic(
     val title: String = "",
@@ -91,7 +91,7 @@ data class MusicBasic(
     val musicContext: Boolean = false,
 )
 
-/** Tags + cover for an audio file (music.Meta). */
+/** Tags + cover for an audio file (music::Meta). */
 @Serializable
 data class MusicMeta(
     val title: String = "",
@@ -119,6 +119,9 @@ data class ExtractResult(
     val uploader: String? = null,
     val audioOptions: List<MediaOption> = emptyList(),
     val music: MusicBasic? = null,
+    /** Items the user picks (stories): none ticked but [focusItem] (1-based). */
+    val pickItems: Boolean = false,
+    val focusItem: Int = 0,
 )
 
 @Serializable
@@ -127,7 +130,7 @@ data class MusicLinkResult(val meta: MusicMeta = MusicMeta(), val searchUrl: Str
 @Serializable
 data class MusicPickResult(val candidates: List<String> = emptyList())
 
-/** Where DownloadService published a file (jobs.Saved). */
+/** Where DownloadService published a file (jobs::Saved). */
 @Serializable
 data class SavedFile(
     val uri: String = "",
@@ -136,7 +139,7 @@ data class SavedFile(
     val mime: String = "video/mp4",
 )
 
-/** Request headers of a download (netx.Headers). */
+/** Request headers of a download (net::Headers). */
 @Serializable
 data class Headers(
     val userAgent: String? = null,
@@ -145,7 +148,7 @@ data class Headers(
     val extra: Map<String, String>? = null,
 )
 
-/** A job as the app sees it (jobs.Status: record + last event). */
+/** A job as the app sees it (jobs::Status: record + last event). */
 @Serializable
 data class Job(
     val id: Long,
@@ -155,12 +158,12 @@ data class Job(
     val updated: Long = 0,
     val saveFailed: Boolean = false,
     val saved: SavedFile? = null,
-    // jobs.Meta
+    // jobs::Meta
     val title: String? = null,
     val pageUrl: String? = null,
     val optionKey: String? = null,
     val thumbnail: String? = null,
-    // jobs.Event (last)
+    // jobs::Event (last)
     val type: String = "",
     val bytes: Long = 0,
     val total: Long = -1,
@@ -185,7 +188,7 @@ data class Job(
     }
 }
 
-/** jobs.Changes: what changed since a version. */
+/** jobs::Changes: what changed since a version. */
 @Serializable
 data class JobChanges(
     val version: Long = 0,
@@ -194,7 +197,7 @@ data class JobChanges(
     val removed: List<Long> = emptyList(),
 )
 
-/** A download request (jobs.Request + meta). */
+/** A download request (jobs::Request + meta). */
 @Serializable
 data class DownloadRequest(
     val kind: String,
@@ -210,7 +213,7 @@ data class DownloadRequest(
     val audioQuality: String? = null,
     val sourceHls: Boolean = false,
     val meta: JobMeta = JobMeta(),
-    /** Tags of an audio job (music.Meta); "meta" above is the job's display info. */
+    /** Tags of an audio job (music::Meta); "meta" above is the job's display info. */
     @kotlinx.serialization.SerialName("musicMeta") val musicMeta: MusicMeta? = null,
 )
 

@@ -9,7 +9,7 @@ import com.downvid.downvid.core.JobController
  * Signed CDN links (YouTube, Instagram, X...) expire after a few hours. When
  * a job reports "expired", the original link is extracted again, the same
  * choice (optionKey: quality/format/item) is located and its fresh URLs are
- * handed to the Go job, which continues the partial download.
+ * handed to the core's job, which continues the partial download.
  */
 object LinkRenewer {
     private const val TAG = "DownVid"

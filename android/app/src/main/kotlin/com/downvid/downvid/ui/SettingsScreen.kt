@@ -71,7 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.downvid.downvid.BuildConfig
 import com.downvid.downvid.InstagramLoginActivity
 import com.downvid.downvid.YtDlp
-import com.downvid.downvid.core.GoCore
+import com.downvid.downvid.core.RustCore
 import com.downvid.downvid.core.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -93,7 +93,7 @@ fun SettingsScreen(snackbar: SnackbarHostState, onClearBrowsing: (() -> Unit)? =
     LaunchedEffect(Unit) {
         igLoggedIn = InstagramLoginActivity.isLoggedIn(InstagramLoginActivity.Site.INSTAGRAM)
         threadsLoggedIn = InstagramLoginActivity.isLoggedIn(InstagramLoginActivity.Site.THREADS)
-        coreVersion = withContext(Dispatchers.IO) { GoCore.version().removePrefix("v") }
+        coreVersion = withContext(Dispatchers.IO) { RustCore.version().removePrefix("v") }
         ytdlpVersion = withContext(Dispatchers.IO) { runCatching { YtDlp.version() }.getOrNull() } ?: "?"
     }
 
@@ -329,7 +329,8 @@ private fun SwitchItem(icon: ImageVector, title: String, subtitle: String, check
 }
 
 private val LICENSES = listOf(
-    "DownVid core (Go)" to "GPL-3.0",
+    "DownVid core (Rust, dvcore)" to "GPL-3.0",
+    "rustls, ring, ureq, serde, regex" to "Apache-2.0 / MIT / ISC",
     "yt-dlp" to "Unlicense",
     "youtubedl-android" to "GPL-3.0",
     "FFmpeg" to "LGPL-2.1+ / GPL-2.0+",

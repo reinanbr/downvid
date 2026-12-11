@@ -20,11 +20,14 @@ import org.json.JSONObject
  * who are not logged in: opens the site in a hidden WebView (a real Chrome),
  * reads the page's session token and runs the site's own post query
  * (/api/graphql). Only public content is returned; the response is parsed by
- * the Go core (internal/instagram). Media files are then downloaded by Go
+ * the core (dvcore's instagram module). Media files are then downloaded by the core
  * from Instagram's CDN, which needs no session.
  *
  * Mode "threads" opens a Threads post page instead and returns the post data
- * the page embeds (same media schema, parsed by internal/instagram too).
+ * the page embeds (same media schema, parsed by the instagram module too).
+ * Mode "storypage" opens a story page with the user's session and returns
+ * every story the page embeds (the user picks which to save). The page only
+ * asks "View as …?": nothing is marked as seen.
  */
 class InstagramQuery(private val activity: Activity) {
     private val main = Handler(Looper.getMainLooper())
@@ -44,7 +47,11 @@ class InstagramQuery(private val activity: Activity) {
         // Instagram serves desktop browsers more renditions (VP9 up to
         // 1440p) than mobile ones (H.264 720p): present the WebView as the
         // desktop build of the same Chrome version.
-        wv.settings.userAgentString = desktopUserAgent(WebSettings.getDefaultUserAgent(activity))
+        // Story pages: the mobile site (the one the built-in browser shows,
+        // which embeds the stories).
+        if (query.optString("mode") != "storypage") {
+            wv.settings.userAgentString = desktopUserAgent(WebSettings.getDefaultUserAgent(activity))
+        }
         wv.addJavascriptInterface(Bridge(t0), "DVBridge")
         var started = false
         wv.webViewClient = object : WebViewClient() {
@@ -64,6 +71,7 @@ class InstagramQuery(private val activity: Activity) {
                     when (mode) {
                         "public" -> script(query)
                         "threads" -> threadsScript(query)
+                        "storypage" -> storyPageScript()
                         else -> loggedInScript(query)
                     },
                     null,
@@ -73,16 +81,19 @@ class InstagramQuery(private val activity: Activity) {
         activity.findViewById<ViewGroup>(android.R.id.content)
             .addView(wv, 0, ViewGroup.LayoutParams(1, 1))
         main.postDelayed({ finish(Result.failure(IllegalStateException("timed out querying Instagram"))) }, TIMEOUT_MS)
-        if (query.optString("mode") == "threads" && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(wv, THREADS_HOOK, setOf("https://www.threads.com", "https://www.threads.net"))
+        val mode = query.optString("mode", "public")
+        if ((mode == "threads" || mode == "storypage") && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                wv, MEDIA_HOOK,
+                setOf("https://www.threads.com", "https://www.threads.net", "https://www.instagram.com"),
+            )
         }
         // "public": the post page itself (session token + current id of the
         // post query, which Instagram rotates). "media"/"story" (logged in):
         // any instagram.com page, for the origin and the csrftoken cookie.
-        // "threads": the Threads post page.
-        val mode = query.optString("mode", "public")
+        // "threads": the Threads post page. "storypage": the story page.
         wv.loadUrl(
-            if (mode == "public" || mode == "threads") query.optString("referer").ifEmpty { "https://www.instagram.com/" }
+            if (mode == "public" || mode == "threads" || mode == "storypage") query.optString("referer").ifEmpty { "https://www.instagram.com/" }
             else "https://www.instagram.com/",
         )
     }
@@ -129,7 +140,7 @@ class InstagramQuery(private val activity: Activity) {
               if (e) { try { lsd = JSON.parse(e.textContent).l; } catch (_) {} }
             }
             const csrf = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1] || '';
-            // Current query id, as preloaded by the page; Go's value is the fallback.
+            // Current query id, as preloaded by the page; the core's value is the fallback.
             const qid = (html.match(new RegExp('"queryID":"(\\d+)","variables":\\{[^}]*\\},"queryName":"' + Q.friendlyName + '"')) || [])[1];
             const docId = qid || Q.docId;
             const body = new URLSearchParams({
@@ -155,8 +166,9 @@ class InstagramQuery(private val activity: Activity) {
     """.trimIndent()
 
     /**
-     * Logged-in requests (the user's own session): media info for a post, or
-     * the user's current stories (Go picks the shared one).
+     * Logged-in requests (the user's own session): media info for a post,
+     * the user's current stories (the core picks the shared one, or lists them
+     * all) or a highlight.
      */
     private fun loggedInScript(q: JSONObject) = """
         (async function () {
@@ -169,13 +181,23 @@ class InstagramQuery(private val activity: Activity) {
             };
             let r;
             if (Q.mode === 'story') {
-              const pr = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(Q.username),
-                                     { credentials: 'include', headers: headers });
-              const pt = await pr.text();
-              let uid = null;
-              try { uid = JSON.parse(pt).data.user.id; } catch (_) {}
-              if (!uid) { DVBridge.result(pr.status, pt.startsWith('{') ? pt : '{"status":"fail","message":"user not found"}'); return; }
-              r = await fetch('/api/v1/feed/reels_media/?reel_ids=' + uid, { credentials: 'include', headers: headers });
+              // Every story of a user, or a highlight: the stories API (which
+              // the website stopped serving in 2026; one story goes through
+              // the media info below).
+              let reel = Q.reelId;
+              if (!reel) {
+                const pr = await fetch('/api/v1/users/web_profile_info/?username=' + encodeURIComponent(Q.username),
+                                       { credentials: 'include', headers: headers });
+                try { reel = JSON.parse(await pr.text()).data.user.id; } catch (_) {}
+              }
+              if (!reel) {
+                // The profile page names the user's id.
+                const html = await (await fetch('/' + encodeURIComponent(Q.username) + '/', { credentials: 'include' })).text();
+                reel = (html.match(/"profilePage_(\d+)"/) || html.match(/"profile_id":"(\d+)"/) || [])[1];
+              }
+              if (!reel) { DVBridge.result(404, '{"status":"fail","message":"user not found"}'); return; }
+              r = await fetch('/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(reel), { credentials: 'include', headers: headers });
+              if (r.status >= 500) { DVBridge.result(r.status, '{"status":"fail","message":"story_list_unavailable"}'); return; }
             } else {
               r = await fetch('/api/v1/media/' + Q.mediaId + '/info/', { credentials: 'include', headers: headers });
             }
@@ -189,10 +211,64 @@ class InstagramQuery(private val activity: Activity) {
     """.trimIndent()
 
     /**
+     * Story page: the stories it embeds (server-rendered, or fetched after
+     * loading and kept by [MEDIA_HOOK]), sent as {"reels_media": [...]}.
+     */
+    private fun storyPageScript() = """
+        (async function () {
+          try {
+            if (/^\/(accounts\/login|challenge)/.test(location.pathname)) {
+              DVBridge.result(200, '{"status":"fail","message":"login_required"}');
+              return;
+            }
+            const KEY = 'xdt_api__v1__feed__reels_media';
+            const find = () => {
+              const texts = Array.from(document.querySelectorAll('script[type="application/json"]'))
+                .map(s => s.textContent).concat(window.__dvData || []);
+              for (const t of texts) {
+                if (t.indexOf(KEY) < 0) continue;
+                let j;
+                try { j = JSON.parse(t.replace(/^for \(;;\);/, '')); } catch (_) { continue; }
+                let found = null;
+                const walk = o => {
+                  if (found || !o || typeof o !== 'object') return;
+                  for (const k in o) {
+                    const v = o[k];
+                    if (k.indexOf(KEY) === 0 && v && typeof v === 'object') {
+                      // A list, or a connection (highlights).
+                      const reels = v.reels_media || (v.edges || []).map(e => e && e.node).filter(Boolean);
+                      if (reels.some(r => r && r.items && r.items.length)) { found = reels; return; }
+                    }
+                    walk(v);
+                  }
+                };
+                walk(j);
+                if (found) return found;
+              }
+              return null;
+            };
+            let reels = find();
+            for (let i = 0; i < 30 && !reels; i++) {
+              await new Promise(r => setTimeout(r, 300));
+              reels = find();
+            }
+            if (!reels) {
+              DVBridge.result(404, '{"status":"fail","message":"no stories in the page"}');
+              return;
+            }
+            DVBridge.log('story page: ' + reels.map(r => (r.items || []).length).join('+') + ' stories');
+            DVBridge.result(200, JSON.stringify({ reels_media: reels, status: 'ok' }));
+          } catch (e) {
+            DVBridge.error(String(e));
+          }
+        })();
+    """.trimIndent()
+
+    /**
      * Threads: the post page embeds its data in <script type="application/json">
-     * tags, or fetches it after loading (kept by [THREADS_HOOK]). Sends
+     * tags, or fetches it after loading (kept by [MEDIA_HOOK]). Sends
      * {url, scripts} with the data that mentions the post; without any,
-     * {url, html} with the page as served. The URL gives Go the post code of
+     * {url, html} with the page as served. The URL gives the core the post code of
      * share links (redirected to the post).
      */
     private fun threadsScript(q: JSONObject) = """
@@ -230,7 +306,7 @@ class InstagramQuery(private val activity: Activity) {
         private const val TIMEOUT_MS = 25_000L
 
         /** Keeps the responses of the page's own requests that carry media. */
-        private val THREADS_HOOK = """
+        private val MEDIA_HOOK = """
             (function () {
               if (window.__dvData) return;
               window.__dvData = [];

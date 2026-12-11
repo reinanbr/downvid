@@ -28,7 +28,7 @@ def send(obj):
 
 
 class Logger:
-    """Collects warnings/errors in yt-dlp's CLI format (parsed by the Go core)."""
+    """Collects warnings/errors in yt-dlp's CLI format (parsed by the core)."""
 
     def __init__(self):
         self.lines = []

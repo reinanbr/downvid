@@ -256,9 +256,13 @@ internal const val INJECTED_JS = """
     var r = v.getBoundingClientRect();
     return r.width >= 120 && r.height >= 68;
   }
+  // Instagram and Threads: the video is the page (stories are tapped
+  // through) and plays byte ranges of files DownVid can't tell apart; their
+  // posts and stories are downloaded through DownVid's own extractor.
+  var ownPlayer = /(^|\.)(instagram\.com|threads\.com|threads\.net)$/.test(location.hostname);
   function onPlay(e) {
     var v = e.target;
-    if (!(v instanceof HTMLVideoElement)) return;
+    if (!(v instanceof HTMLVideoElement) || ownPlayer) return;
     // Ours is playing it: the page's element stays paused.
     if (track && track.v === v) { try { v.pause(); } catch (x) {} return; }
     var take = !!window.__dvAuto && !window.__dvDrm && wanted(v);

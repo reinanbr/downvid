@@ -153,6 +153,16 @@ object AdBlocker {
         return WebResourceResponse(mime, null, ByteArrayInputStream(body))
     }
 
+    /**
+     * Whether a page that [opener] opens in a new window is an ad: the lists
+     * block its address (adblock-rust has no `$popup` type; ad servers'
+     * domain rules match any request).
+     */
+    fun blocksPopup(url: String, opener: String): Boolean {
+        if (!url.startsWith("http") || !awaitEngine()) return false
+        return AdEngine.nativeMatch(url, opener.ifEmpty { url }, RequestType.OTHER) != null
+    }
+
     /** Cosmetic filters and scriptlets for [url]; null while the engine loads. */
     fun cosmetic(url: String): Cosmetic? {
         if (!loaded) return null

@@ -107,8 +107,8 @@ android {
     }
 
     lint {
-        // The Go core is built outside Gradle; lint errors must not block
-        // the APK on CI, they are reported instead.
+        // Lint errors must not block the APK on CI; they are reported
+        // instead.
         abortOnError = false
         checkReleaseBuilds = false
     }
@@ -162,36 +162,33 @@ dependencies {
     implementation("androidx.media3:media3-session:1.9.2")
 
     // yt-dlp (+ Python) and ffmpeg packaged for Android; used for platform
-    // extraction (-J) and for muxing. Downloads stay in the Go core.
+    // extraction (-J) and for muxing. Downloads stay in the Rust core.
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 
     testImplementation("junit:junit:4.13.2")
 }
 
-// Builds libdvcore.so for the packaged ABIs (scripts/build_go.sh).
-// Incremental: re-runs only when Go sources or the script change.
-val goCoreDir = rootProject.file("../go")
-val buildGoCore by tasks.registering(Exec::class) {
+// Builds the native libraries for the packaged ABIs with cargo
+// (scripts/build_rust.sh): libdvcore.so, the download core (the shared Rust
+// engine dvcore behind JNI, core/), and libdvadblock.so, the ad blocker
+// (Brave's adblock-rust, adblock/; its filter lists are a prebuilt asset,
+// scripts/build_adblock_lists.py). Incremental: each task re-runs only when
+// its crate or the script change.
+val buildRustScript = rootProject.file("../scripts/build_rust.sh")
+fun rustLibTask(crate: String, lib: String, what: String) = tasks.registering(Exec::class) {
     group = "build"
-    description = "Builds the Go core (libdvcore.so) for the Android ABIs"
-    inputs.dir(goCoreDir)
-    inputs.file(rootProject.file("../scripts/build_go.sh"))
+    description = "Builds $what ($lib) for the Android ABIs"
+    val dir = rootProject.file("../$crate")
+    inputs.dir(dir.resolve("src"))
+    inputs.files(dir.resolve("Cargo.toml"), dir.resolve("Cargo.lock"), buildRustScript)
     inputs.property("abis", wantedAbis)
-    outputs.files(wantedAbis.map { file("src/main/jniLibs/$it/libdvcore.so") })
-    commandLine(listOf("bash", rootProject.file("../scripts/build_go.sh").absolutePath) + wantedAbis)
+    inputs.property("version", dvVersionName)
+    outputs.files(wantedAbis.map { file("src/main/jniLibs/$it/$lib") })
+    environment("DV_CRATES", crate)
+    environment("DV_VERSION", dvVersionName)
+    commandLine(listOf("bash", buildRustScript.absolutePath) + wantedAbis)
 }
-// Builds libdvadblock.so, the ad blocker (Brave's adblock-rust), the same way
-// (scripts/build_rust.sh). Its filter lists are a prebuilt asset
-// (scripts/build_adblock_lists.py).
-val adblockDir = rootProject.file("../adblock")
-val buildAdblock by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Builds the ad blocker (libdvadblock.so) for the Android ABIs"
-    inputs.dir(adblockDir.resolve("src"))
-    inputs.files(adblockDir.resolve("Cargo.toml"), adblockDir.resolve("Cargo.lock"), rootProject.file("../scripts/build_rust.sh"))
-    inputs.property("abis", wantedAbis)
-    outputs.files(wantedAbis.map { file("src/main/jniLibs/$it/libdvadblock.so") })
-    commandLine(listOf("bash", rootProject.file("../scripts/build_rust.sh").absolutePath) + wantedAbis)
-}
-tasks.named("preBuild") { dependsOn(buildGoCore, buildAdblock) }
+val buildCore by rustLibTask("core", "libdvcore.so", "the download core")
+val buildAdblock by rustLibTask("adblock", "libdvadblock.so", "the ad blocker")
+tasks.named("preBuild") { dependsOn(buildCore, buildAdblock) }

@@ -225,7 +225,8 @@ private fun SheetBody(
     } else if (showList && s.skipped.isNotEmpty() && !s.scanning) {
         SkippedTile(s.skipped)
     }
-    if ((s.needsInstagramLogin || s.needsThreadsLogin) && s.visibleOptions.isEmpty()) {
+    // Also over what a browser page detected (its player's fragments).
+    if (s.needsInstagramLogin || s.needsThreadsLogin) {
         val site = if (s.needsThreadsLogin) "Threads" else "Instagram"
         Spacer(Modifier.height(8.dp))
         Button(
@@ -453,7 +454,27 @@ private fun CarouselPicker(x: Extractor, s: ExtractState, modifier: Modifier) {
             ) {
                 Checkbox(o.item in s.checkedItems, onCheckedChange = { x.toggleItem(o.item) })
                 Column(Modifier.weight(1f)) {
-                    Text(if (o.isImage) "Photo ${o.item}" else "Video ${o.item}", style = MaterialTheme.typography.bodyLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                s.storyItems -> "Story ${o.item}"
+                                o.isImage -> "Photo ${o.item}"
+                                else -> "Video ${o.item}"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        if (s.storyItems && o.item == s.linkedItem) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Linked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Text(
                         listOf(
                             o.label.replace(Regex("""^\d+/\d+ · """), ""),
@@ -466,7 +487,8 @@ private fun CarouselPicker(x: Extractor, s: ExtractState, modifier: Modifier) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(6.dp))) {
+                // Stories are portrait: a taller picture tells them apart.
+                Box(Modifier.size(if (s.storyItems) 56.dp else 52.dp, if (s.storyItems) 96.dp else 52.dp).clip(RoundedCornerShape(6.dp))) {
                     RemoteImage(o.itemThumb, Modifier.fillMaxSize(), maxPx = 160) {
                         Placeholder(if (o.isImage) Icons.Rounded.Image else Icons.Rounded.Movie)
                     }

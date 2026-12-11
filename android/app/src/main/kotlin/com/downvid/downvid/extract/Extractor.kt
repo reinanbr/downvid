@@ -11,11 +11,10 @@ import com.downvid.downvid.InstagramQuery
 import com.downvid.downvid.PageSniffer
 import com.downvid.downvid.YtDlp
 import com.downvid.downvid.core.Candidate
+import com.downvid.downvid.core.CoreError
 import com.downvid.downvid.core.DownloadRequest
 import com.downvid.downvid.core.ExtractResult
 import com.downvid.downvid.core.FFmpegPaths
-import com.downvid.downvid.core.GoCore
-import com.downvid.downvid.core.GoError
 import com.downvid.downvid.core.Headers
 import com.downvid.downvid.core.Job
 import com.downvid.downvid.core.JobController
@@ -23,6 +22,7 @@ import com.downvid.downvid.core.JobMeta
 import com.downvid.downvid.core.MediaOption
 import com.downvid.downvid.core.MusicBasic
 import com.downvid.downvid.core.MusicMeta
+import com.downvid.downvid.core.RustCore
 import com.downvid.downvid.core.SavedFile
 import com.downvid.downvid.core.Settings
 import com.downvid.downvid.core.Skipped
@@ -78,6 +78,9 @@ data class ExtractState(
     val needsInstagramLogin: Boolean = false,
     val needsThreadsLogin: Boolean = false,
     val checkedItems: Set<Int> = emptySet(),
+    /** The items are stories (the user picks); [linkedItem]: the linked one (1-based). */
+    val storyItems: Boolean = false,
+    val linkedItem: Int = 0,
     // Download (followed through JobController).
     val phase: DownloadPhase = DownloadPhase.IDLE,
     val percent: Double? = null,
@@ -123,9 +126,9 @@ object WebUa {
  * ExtractController):
  *  - platform links (YouTube, Instagram...): yt-dlp first; when it does not
  *    support the link, the generic scan runs automatically;
- *  - generic links: static scan in Go + hidden-WebView sniffing, with yt-dlp
+ *  - generic links: static scan in the core + hidden-WebView sniffing, with yt-dlp
  *    in parallel (its site extractors find embedded players);
- *  - every URL found is resolved by Go into options. Downloads are jobs of
+ *  - every URL found is resolved by the core into options. Downloads are jobs of
  *    [JobController]: they continue (and are saved by DownloadService) when
  *    the sheet is closed; this class only follows their progress.
  *
@@ -187,6 +190,9 @@ class Extractor(
     private var needsInstagramLogin = false
     private var needsThreadsLogin = false
     private val checkedItems = LinkedHashSet<Int>()
+    private var itemsTicked = false
+    private var storyItems = false
+    private var linkedItem = 0
 
     private val ytdlpId = "x${System.nanoTime()}"
     private var userAgent = ""
@@ -215,6 +221,7 @@ class Extractor(
             sniffedCount = sniffedCount, pendingProbes = pendingProbes, scanError = scanError,
             needsInstagramLogin = needsInstagramLogin, needsThreadsLogin = needsThreadsLogin,
             checkedItems = checkedItems.toSet(), focusKeys = focusKeys(),
+            storyItems = storyItems, linkedItem = linkedItem,
         )
     }
 
@@ -287,10 +294,16 @@ class Extractor(
         addResult(detected)
         pickDefault()
         notifyChanged()
-        // yt-dlp knows many more sites than the platform list (and their
+        // Instagram posts and stories (the tab's session signs the story
+        // query) and Threads posts as for a shared link; otherwise yt-dlp,
+        // which knows many more sites than the platform list (and their
         // full-quality formats); for other pages it fails quietly.
         startJob = scope.launch {
-            runYtdlp()
+            when {
+                platform == SourcePlatform.INSTAGRAM.label -> if (!runInstagram()) runYtdlp()
+                platform == SourcePlatform.THREADS.label -> if (!runThreads()) runYtdlp()
+                else -> runYtdlp()
+            }
             pickDefault()
             notifyChanged()
         }
@@ -304,7 +317,7 @@ class Extractor(
         notifyChanged()
     }
 
-    /** Runs yt-dlp -J and converts its output into options (Go). */
+    /** Runs yt-dlp -J and converts its output into options (the core). */
     private suspend fun runYtdlp(url: String = pageUrl, wantDuration: Double? = null): Boolean {
         ytdlpRunning = true
         notifyChanged()
@@ -320,7 +333,7 @@ class Extractor(
             }.orEmpty()
             val r = withContext(Dispatchers.IO) { YtDlp.info(url, ytdlpId, session) }
             if (disposed) return false
-            val data = GoCore.ytdlp(r.json, r.stderr, r.exitCode, platform ?: LinkParser.hostOf(pageUrl).orEmpty())
+            val data = RustCore.ytdlp(r.json, r.stderr, r.exitCode, platform ?: LinkParser.hostOf(pageUrl).orEmpty())
             Log.i(TAG, "extract: yt-dlp ${SystemClock.elapsedRealtime() - t0}ms (-J ${r.elapsedMs}ms) extractor=${data.extractor} options=${data.options.size}")
             val basic = data.music
             if (wantDuration != null && wantDuration > 0) {
@@ -348,7 +361,7 @@ class Extractor(
             return true
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GoError) {
+        } catch (e: CoreError) {
             Log.i(TAG, "extract: yt-dlp failed in ${SystemClock.elapsedRealtime() - t0}ms: ${e.message} unsupported=${e.unsupported}")
             ytdlpUnsupported = e.unsupported
             // For generic links the page scan is the main path: stay quiet.
@@ -369,7 +382,7 @@ class Extractor(
         notifyChanged()
         val t0 = SystemClock.elapsedRealtime()
         try {
-            val r = GoCore.probe(pageUrl, emptyList(), pageHeaders ?: headers, skipPage = false)
+            val r = RustCore.probe(pageUrl, emptyList(), pageHeaders ?: headers, skipPage = false)
             Log.i(TAG, "extract: static scan ${SystemClock.elapsedRealtime() - t0}ms options=${r.options.size} skipped=${r.skipped.size}")
             title = title ?: r.title.nonBlank()
             thumbnail = thumbnail ?: r.thumbnail.nonBlank()
@@ -432,7 +445,7 @@ class Extractor(
         pendingProbes++
         notifyChanged()
         try {
-            val r = GoCore.probe(
+            val r = RustCore.probe(
                 pageUrl,
                 batch.map { Candidate(it.url, "webview", referer = it.referer, cookie = it.cookie) },
                 headers,
@@ -472,9 +485,16 @@ class Extractor(
             skipped += s
         }
         sortOptions()
-        // Carousel: every item starts ticked.
-        if (checkedItems.isEmpty() && options.any { it.itemCount > 1 }) {
-            options.filter { it.item > 0 }.mapTo(checkedItems) { it.item }
+        // Carousel: every item starts ticked; stories: only the linked one.
+        if (!itemsTicked && options.any { it.itemCount > 1 }) {
+            itemsTicked = true
+            if (r.pickItems) {
+                storyItems = true
+                linkedItem = r.focusItem
+                if (r.focusItem > 0) checkedItems += r.focusItem
+            } else {
+                options.filter { it.item > 0 }.mapTo(checkedItems) { it.item }
+            }
         }
         // Re-pick when the current choice became hidden (a real video showed up).
         if (mode == MediaMode.VIDEO && !busy && (!userPicked || selected !in visibleOptions())) {
@@ -539,8 +559,8 @@ class Extractor(
      */
     private suspend fun runInstagram(): Boolean {
         val q = try {
-            JSONObject(GoCore.instaQuery(pageUrl, threads = false))
-        } catch (e: GoError) {
+            JSONObject(RustCore.instaQuery(pageUrl, threads = false))
+        } catch (e: CoreError) {
             Log.i(TAG, "extract: instagram: ${e.message}")
             return false
         }
@@ -558,25 +578,38 @@ class Extractor(
             if (!story) {
                 try {
                     data = instaQuery(q, "public")
-                } catch (e: GoError) {
+                } catch (e: CoreError) {
                     // Not public, or blocked (HTML instead of JSON): the session may still work.
                     if (!loggedIn || e.code == "notfound") throw e
                     Log.i(TAG, "extract: instagram: public query failed (${e.code}), retrying with the session")
                 }
             } else if (!loggedIn) {
-                throw GoError("Stories are only visible when signed in to Instagram.", code = "unavailable")
+                throw CoreError("Stories are only visible when signed in to Instagram.", code = "unavailable")
+            }
+            if (story) {
+                // Every current story, from the story page (the user picks).
+                matchStatus = "Opening the stories with your account…"
+                notifyChanged()
+                data = try {
+                    instaQuery(q, "storypage")
+                } catch (e: CoreError) {
+                    if (e.code == "login") throw e
+                    Log.i(TAG, "extract: instagram: story page: ${e.message} (${e.code})")
+                    null
+                }
             }
             if (data == null) {
                 matchStatus = "Querying Instagram with your account…"
                 notifyChanged()
-                data = instaQuery(q, if (story) "story" else "media")
+                // One story is a media item; a user's stories or a highlight, a list.
+                data = instaQuery(q, if (story && q.optString("mediaId").isEmpty()) "story" else "media")
             }
             Log.i(TAG, "extract: instagram ${SystemClock.elapsedRealtime() - t0}ms options=${data.options.size}")
             takePost(data)
             return true
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GoError) {
+        } catch (e: CoreError) {
             Log.i(TAG, "extract: instagram failed in ${SystemClock.elapsedRealtime() - t0}ms: ${e.message} (${e.code})")
             ytdlpError = e.message
             // Not public / expired session: signing in (again) can solve it.
@@ -596,13 +629,16 @@ class Extractor(
         title = data.title.nonBlank() ?: title
         thumbnail = data.thumbnail.nonBlank() ?: thumbnail
         data.music?.takeIf { it.duration > 0 }?.let { musicBasic = it }
+        // The post/story itself comes before what a browser page detected
+        // (stream fragments of the site's player).
+        if (options.isNotEmpty()) data.options.firstOrNull()?.group?.takeIf { it.isNotEmpty() }?.let { focus = it }
         merge(data)
         audioOptions += data.audioOptions
     }
 
     private suspend fun instaQuery(q: JSONObject, mode: String): ExtractResult {
         val body = webQuery(JSONObject(q.toString()).put("mode", mode))
-        return GoCore.instaParse(body, q.optString("storyPk").ifEmpty { null })
+        return RustCore.instaParse(body, q.optString("storyPk").ifEmpty { null })
     }
 
     /** Runs InstagramQuery (a hidden WebView in [activity]). */
@@ -611,13 +647,13 @@ class Extractor(
     }.getOrThrow()
 
     /**
-     * Threads post: the WebView opens the post page and Go reads the post from
+     * Threads post: the WebView opens the post page and the core reads the post from
      * its embedded data. Returns whether Threads gave a definitive answer.
      */
     private suspend fun runThreads(): Boolean {
         val q = try {
-            JSONObject(GoCore.instaQuery(pageUrl, threads = true))
-        } catch (e: GoError) {
+            JSONObject(RustCore.instaQuery(pageUrl, threads = true))
+        } catch (e: CoreError) {
             Log.i(TAG, "extract: threads: ${e.message}")
             return false
         }
@@ -633,13 +669,13 @@ class Extractor(
             // the page shows what the user's account can see.
             loggedIn = InstagramLoginActivity.isLoggedIn(InstagramLoginActivity.Site.THREADS)
             val body = webQuery(JSONObject(q.toString()).put("mode", "threads"))
-            val data = GoCore.threadsParse(body, q.optString("shortcode"))
+            val data = RustCore.threadsParse(body, q.optString("shortcode"))
             Log.i(TAG, "extract: threads ${SystemClock.elapsedRealtime() - t0}ms options=${data.options.size}")
             takePost(data)
             return true
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GoError) {
+        } catch (e: CoreError) {
             Log.i(TAG, "extract: threads failed in ${SystemClock.elapsedRealtime() - t0}ms: ${e.message} (${e.code})")
             // Text-only post, or one Threads only shows to signed-in users.
             when (e.code) {
@@ -691,14 +727,14 @@ class Extractor(
 
     // ------------------------------------------------------------ music
 
-    /** Resolves tags + cover (Deezer/iTunes in Go) for the audio file; joins a running resolution. */
+    /** Resolves tags + cover (Deezer/iTunes in the core) for the audio file; joins a running resolution. */
     private suspend fun resolveMeta() {
         if (metaJob == null) {
             val basic = musicBasic ?: return
             if (musicMeta != null) return
             metaJob = scope.async {
                 try {
-                    val m = GoCore.musicMeta(basic.copy(musicContext = musicContext), linkMeta)
+                    val m = RustCore.musicMeta(basic.copy(musicContext = musicContext), linkMeta)
                     musicMeta = m
                     Log.i(TAG, "extract: music meta ${m.artist} - ${m.title} (${m.album} ${m.year}) via ${m.source}")
                 } catch (e: CancellationException) {
@@ -721,7 +757,7 @@ class Extractor(
         matchStatus = "Reading the track on ${platform ?: "the service"}…"
         notifyChanged()
         try {
-            val r = GoCore.musicLink(pageUrl)
+            val r = RustCore.musicLink(pageUrl)
             val meta = r.meta
             linkMeta = meta
             title = if (!meta.artist.isNullOrEmpty()) "${meta.artist} - ${meta.title}" else meta.title
@@ -730,8 +766,8 @@ class Extractor(
             notifyChanged()
 
             val search = withContext(Dispatchers.IO) { YtDlp.search(r.searchUrl) }
-            if (search.exitCode != 0) throw GoError("YouTube Music search failed")
-            val picked = GoCore.musicPick(search.json, meta, 3)
+            if (search.exitCode != 0) throw CoreError("YouTube Music search failed")
+            val picked = RustCore.musicPick(search.json, meta, 3)
             for (c in picked) {
                 Log.i(TAG, "extract: trying candidate $c")
                 matchStatus = "Checking the version found…"
@@ -744,7 +780,7 @@ class Extractor(
             ytdlpError = "Could not find this track (same duration) on YouTube Music."
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GoError) {
+        } catch (e: CoreError) {
             ytdlpError = e.message
             Log.i(TAG, "extract: music link failed: ${e.message}")
         } catch (e: Exception) {
@@ -769,7 +805,7 @@ class Extractor(
 
     // ------------------------------------------------------------ download
 
-    /** Go job request + gallery title for an option. */
+    /** Core job request + gallery title for an option. */
     private suspend fun buildRequest(o: MediaOption): DownloadRequest {
         val dir = File(activity.noBackupFilesDir, "downloads")
         val ext = when {
@@ -779,8 +815,8 @@ class Extractor(
         }
         if (o.isAudio && musicMeta == null) resolveMeta()
         val out = File(dir, "dl_${stamp()}.$ext").absolutePath
-        // HLS too: ffmpeg assembles segments far more robustly than the Go
-        // remux (e.g. X/Twitter's negative composition offsets).
+        // HLS too: ffmpeg assembles segments more robustly than the built-in
+        // remuxer (e.g. X/Twitter's negative composition offsets).
         val ffmpeg = if (o.kind == "merge" || o.isAudio || o.isHls) {
             withContext(Dispatchers.IO) { dir.mkdirs(); YtDlp.ffmpegTools() }.let { FFmpegPaths(it["path"].orEmpty(), it["libraryPath"]) }
         } else {
